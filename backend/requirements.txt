@@ -1,0 +1,9 @@
+alembic>=1.16,<2
+fastapi>=0.162.7,<1
+httpx2>=2,<3
+psycopg[binary]>=3.2.10,<4
+pydantic>=2.12,<3
+pydantic-settings>=2.11,<3
+pytest>=8.4,<10
+SQLAlchemy>=2.0.44,<2.1
+uvicorn>=0.38,<1
