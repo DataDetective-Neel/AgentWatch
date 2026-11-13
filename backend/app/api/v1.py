@@ -1,0 +1,118 @@
+from typing import Annotated
+
+from fastapi import APIRouter, HTTPException, Path, Request
+from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
+
+from backend.app.core.database import Database
+from backend.app.core.security import Caller
+from backend.app.models import Policy, PolicyVersion, Tenant
+from backend.app.schemas.policies import (
+    CompanyRead,
+    DraftPolicy,
+    EvaluationResult,
+    Identifier,
+    PaymentEvaluation,
+    PolicyRead,
+    PolicyType,
+    PolicyVersionRead,
+)
+from backend.app.services.policies import (
+    activate_version,
+    active_version,
+    create_draft,
+    evaluate_payment,
+    policy_configuration,
+    versions_for,
+)
+
+router = APIRouter(prefix="/api/v1")
+tenant_router = APIRouter(prefix="/tenants/{tenant_id}")
+VersionNumber = Annotated[int, Path(ge=1, le=2_147_483_647)]
+
+
+@router.get("/health/live", tags=["health"])
+def liveness() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@router.get("/health/ready", tags=["health"])
+def readiness(db: Database) -> dict[str, str]:
+    try:
+        db.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        raise HTTPException(503, "Database unavailable") from exc
+    return {"status": "ready"}
+
+
+@tenant_router.get("/company", tags=["company"])
+def company(tenant_id: Identifier, caller: Caller, db: Database) -> CompanyRead:
+    caller.require_tenant(tenant_id)
+    tenant = db.get(Tenant, tenant_id)
+    if tenant is None:
+        raise HTTPException(404, "Tenant not found")
+    return CompanyRead.model_validate(tenant)
+
+
+@tenant_router.get("/policies", tags=["policies"])
+def list_policies(tenant_id: Identifier, caller: Caller, db: Database) -> list[PolicyRead]:
+    caller.require_tenant(tenant_id)
+    policies = db.scalars(select(Policy).where(Policy.tenant_id == tenant_id).order_by(Policy.policy_type))
+    result = []
+    for policy in policies:
+        active = active_version(db, tenant_id, policy.policy_type)
+        result.append(PolicyRead(
+            policy_type=policy.policy_type,
+            active_version=read_version(active) if active is not None else None,
+        ))
+    return result
+
+
+@tenant_router.get("/policies/{policy_type}/versions", tags=["policies"])
+def policy_history(
+    tenant_id: Identifier, policy_type: PolicyType, caller: Caller, db: Database
+) -> list[PolicyVersionRead]:
+    caller.require_tenant(tenant_id)
+    if db.get(Policy, (tenant_id, policy_type)) is None:
+        raise HTTPException(404, "Policy not found")
+    versions = db.scalars(versions_for(tenant_id, policy_type).order_by(PolicyVersion.version.desc()))
+    return [read_version(version) for version in versions]
+
+
+def read_version(version: PolicyVersion) -> PolicyVersionRead:
+    policy_configuration(version)
+    return PolicyVersionRead.model_validate(version)
+
+
+@tenant_router.post("/policies/{policy_type}/versions", status_code=201, tags=["policies"])
+def create_policy_draft(
+    tenant_id: Identifier, policy_type: PolicyType, draft: DraftPolicy,
+    request: Request, caller: Caller, db: Database,
+) -> PolicyVersionRead:
+    caller.require_tenant(tenant_id)
+    caller.require_company_admin()
+    version = create_draft(db, tenant_id, policy_type, draft, caller.id, request.state.trace_id)
+    result = PolicyVersionRead.model_validate(version)
+    db.commit()
+    return result
+
+
+@tenant_router.post("/policies/{policy_type}/versions/{version}/activate", tags=["policies"])
+def activate_policy(
+    tenant_id: Identifier, policy_type: PolicyType, version: VersionNumber,
+    request: Request, caller: Caller, db: Database,
+) -> PolicyVersionRead:
+    caller.require_tenant(tenant_id)
+    caller.require_company_admin()
+    activated = activate_version(db, tenant_id, policy_type, version, caller.id, request.state.trace_id)
+    result = PolicyVersionRead.model_validate(activated)
+    db.commit()
+    return result
+
+
+@router.post("/payments/evaluate", tags=["payments"])
+def payment_evaluation(payment: PaymentEvaluation, caller: Caller, db: Database) -> EvaluationResult:
+    return evaluate_payment(db, caller, payment)
+
+
+router.include_router(tenant_router)

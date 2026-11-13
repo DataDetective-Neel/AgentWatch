@@ -1,0 +1,60 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from logging import getLogger
+from uuid import uuid4
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import sessionmaker
+
+from backend.app.api.v1 import router
+from backend.app.core.config import Settings
+from backend.app.core.database import make_engine
+
+logger = getLogger(__name__)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    settings = settings if settings is not None else Settings()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        engine = make_engine(settings.database_url)
+        app.state.sessions = sessionmaker(engine)
+        try:
+            yield
+        finally:
+            engine.dispose()
+
+    app = FastAPI(
+        title="AgentWatch",
+        version="1.0.0",
+        description="Tenant policy configuration and payment approval requirements.",
+        lifespan=lifespan,
+    )
+    app.state.settings = settings
+
+    @app.middleware("http")
+    async def add_trace_id(request: Request, call_next):
+        request.state.trace_id = uuid4().hex
+        response = await call_next(request)
+        response.headers["X-Trace-ID"] = request.state.trace_id
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
+        # Omit submitted values and parser messages that may contain request content.
+        detail = [{"loc": error["loc"], "msg": "Invalid request field", "type": error["type"]}
+                  for error in exc.errors()]
+        return JSONResponse({"detail": detail}, status_code=422)
+
+    @app.exception_handler(SQLAlchemyError)
+    async def database_error(request: Request, exc: SQLAlchemyError) -> JSONResponse:
+        logger.error("Database operation failed (%s, trace %s)",
+                     type(exc).__name__, request.state.trace_id)
+        return JSONResponse({"detail": "Database operation failed"}, status_code=503)
+
+    app.include_router(router)
+    return app
