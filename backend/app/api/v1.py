@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Path, Request
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from backend.app.api.vendors import router as vendor_router
 from backend.app.core.database import Database
 from backend.app.core.security import Caller
 from backend.app.models import Policy, PolicyVersion, Tenant
@@ -115,4 +116,5 @@ def payment_evaluation(payment: PaymentEvaluation, caller: Caller, db: Database)
     return evaluate_payment(db, caller, payment)
 
 
+tenant_router.include_router(vendor_router)
 router.include_router(tenant_router)
