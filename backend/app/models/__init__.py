@@ -110,19 +110,32 @@ class AuditEvent(Base):
     __tablename__ = "audit_events"
     __table_args__ = (
         ForeignKeyConstraint(["tenant_id", "actor_id"], ["users.tenant_id", "users.id"]),
+        ForeignKeyConstraint(
+            ["tenant_id", "agent_id"], ["agent_identities.tenant_id", "agent_identities.id"],
+            name="fk_audit_agent",
+        ),
+        CheckConstraint("actor_id IS NOT NULL OR agent_id IS NOT NULL", name="ck_audit_identity"),
         ForeignKeyConstraint(["tenant_id", "policy_version_id"], ["policy_versions.tenant_id", "policy_versions.id"]),
         UniqueConstraint("tenant_id", "id", name="uq_audit_event_tenant_id"),
         Index("ix_audit_tenant_occurred_at", "tenant_id", "occurred_at"),
+        Index(
+            "uq_audit_idempotency", "tenant_id", "agent_id", "action", "idempotency_key", unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL"),
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
     tenant_id: Mapped[str] = mapped_column(String(63))
-    actor_id: Mapped[str] = mapped_column(String(63))
+    actor_id: Mapped[str | None] = mapped_column(String(63))
+    agent_id: Mapped[str | None] = mapped_column(String(63))
     action: Mapped[str] = mapped_column(String(40))
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    policy_version_id: Mapped[UUID]
+    policy_version_id: Mapped[UUID | None]
     trace_id: Mapped[str] = mapped_column(String(32))
     outcome: Mapped[str] = mapped_column(String(16))
+    details: Mapped[dict | None] = mapped_column(JSONB)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128))
+    request_fingerprint: Mapped[str | None] = mapped_column(String(64))
 
 
 class OutboxEvent(Base):
@@ -138,3 +151,6 @@ class OutboxEvent(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     payload: Mapped[dict] = mapped_column(JSONB)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+from backend.app.models import vendors as _vendors  # Register vendor tables for Alembic.
