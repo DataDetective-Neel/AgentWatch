@@ -7,9 +7,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from backend.app.core.config import Settings
 from backend.app.core.database import make_engine
-from backend.app.core.security import AGENT_SERVICE, COMPANY_ADMIN, hash_token
+from backend.app.core.security import AGENT_SERVICE, COMPANY_ADMIN, REVIEWER_ROLE, VERIFIER_ROLE, hash_token
 from backend.app.models import AgentIdentity, Policy, Role, Tenant, User, UserRole
 from backend.app.schemas.policies import DraftPolicy, PaymentPolicy
+from backend.app.schemas.vendors import VendorPolicy
 from backend.app.services.policies import activate_version, create_draft, lock_tenant
 
 TENANT_ID = "apex-manufacturing"
@@ -69,6 +70,23 @@ def seed_apex(db: Session) -> dict[str, str]:
     return tokens
 
 
+def seed_vendor_policy(db: Session) -> None:
+    lock_tenant(db, TENANT_ID)
+    for user_id, role_name in (("finance-manager", VERIFIER_ROLE), ("department-manager", REVIEWER_ROLE)):
+        if db.get(Role, (TENANT_ID, role_name)) is None:
+            db.add(Role(tenant_id=TENANT_ID, name=role_name))
+            db.flush()
+        if db.get(UserRole, (TENANT_ID, user_id, role_name)) is None:
+            db.add(UserRole(tenant_id=TENANT_ID, user_id=user_id, role_name=role_name))
+    if db.get(Policy, (TENANT_ID, "vendor")) is None:
+        trace_id = uuid4().hex
+        draft = DraftPolicy(configuration=VendorPolicy(mandatory_controls=[
+            "identity_verified", "registration_verified", "bank_verified", "duplicate_screening",
+        ]))
+        version = create_draft(db, TENANT_ID, "vendor", draft, "company-admin", trace_id)
+        activate_version(db, TENANT_ID, "vendor", version.version, "company-admin", trace_id)
+
+
 def main() -> None:
     parser = ArgumentParser(description="Seed Apex Manufacturing in a local development database.")
     parser.parse_args()
@@ -81,6 +99,7 @@ def main() -> None:
         sessions = sessionmaker(engine)
         with sessions.begin() as db:
             tokens = seed_apex(db)
+            seed_vendor_policy(db)
     finally:
         engine.dispose()
 

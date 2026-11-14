@@ -10,6 +10,11 @@ from backend.app.core.security import Identity
 from backend.app.models import AgentIdentity, AuditEvent, OutboxEvent, Policy, PolicyVersion, Tenant
 from backend.app.policies.payments import amount_requirement
 from backend.app.schemas.policies import DraftPolicy, EvaluationResult, PaymentEvaluation, PaymentPolicy
+from backend.app.schemas.vendors import VendorPolicy
+
+
+POLICY_SCHEMAS = {"payment": PaymentPolicy, "vendor": VendorPolicy}
+
 
 def versions_for(tenant_id: str, policy_type: str):
     return select(PolicyVersion).where(
@@ -25,11 +30,11 @@ def active_version(db: Session, tenant_id: str, policy_type: str) -> PolicyVersi
     )).scalar_one_or_none()
 
 
-def policy_configuration(version: PolicyVersion) -> PaymentPolicy:
+def policy_configuration(version: PolicyVersion) -> PaymentPolicy | VendorPolicy:
     try:
-        return PaymentPolicy.model_validate(version.configuration)
-    except ValidationError as exc:
-        raise HTTPException(503, "Payment policy configuration is unavailable") from exc
+        return POLICY_SCHEMAS[version.policy_type].model_validate(version.configuration)
+    except (KeyError, ValidationError) as exc:
+        raise HTTPException(503, f"{version.policy_type.capitalize()} policy configuration is unavailable") from exc
 
 
 def record_policy_change(
@@ -87,6 +92,8 @@ def lock_tenant(db: Session, tenant_id: str) -> None:
 def create_draft(
     db: Session, tenant_id: str, policy_type: str, draft: DraftPolicy, actor_id: str, trace_id: str
 ) -> PolicyVersion:
+    if not isinstance(draft.configuration, POLICY_SCHEMAS[policy_type]):
+        raise HTTPException(422, "Configuration does not match the policy type")
     lock_tenant(db, tenant_id)
     if db.get(Policy, (tenant_id, policy_type)) is None:
         db.add(Policy(tenant_id=tenant_id, policy_type=policy_type))
