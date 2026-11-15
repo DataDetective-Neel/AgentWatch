@@ -42,6 +42,7 @@ class EventMetadata(BaseModel):
     case_id: UUID | None = None
     incident_id: UUID | None = None
     payment_version: Annotated[int, Field(strict=True, gt=0)] | None = None
+    first_vendor_activation: bool | None = None
     prior_status: Code | None = None
     failure_codes: list[Code] = Field(default_factory=list)
     transitions: list[Code] = Field(default_factory=list)
@@ -65,7 +66,7 @@ class CanonicalEvent(BaseModel):
     action: Code
     decision: Code
     outcome: Code | None = None
-    executed: bool | None = None
+    executed: Annotated[bool, Field(strict=True)] | None = None
     policy_version_id: UUID | None = None
     vendor_id: UUID | None = None
     invoice_id: UUID | None = None

@@ -45,6 +45,10 @@ def test_projection_rejects_mismatched_tenant_and_naive_schema(api):
         with pytest.raises(InvalidAnalyticsEvent):
             normalize_event(db, event, outbox)
         outbox.payload["tenant_id"] = TENANT
+        outbox.payload["schema_version"] = 2
+        with pytest.raises(InvalidAnalyticsEvent):
+            normalize_event(db, event, outbox)
+        del outbox.payload["schema_version"]
         data = normalize_event(db, event, outbox).model_dump()
     with pytest.raises(ValidationError):
         CanonicalEvent.model_validate(data | {"event_timestamp": datetime.now()})

@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -97,7 +97,7 @@ def project_event(db: Session, audit: AuditEvent, outbox: OutboxEvent) -> Canoni
     if (outbox.tenant_id != tenant or outbox.event_id != audit.id or audit.action != outbox.event_type
             or audit.occurred_at != outbox.occurred_at or not isinstance(envelope, dict)
             or envelope.get("tenant_id") != tenant or envelope.get("action") != audit.action
-            or envelope.get("event_id") != str(audit.id)):
+            or envelope.get("event_id") != str(audit.id) or envelope.get("schema_version", 1) != 1):
         raise InvalidAnalyticsEvent(outbox.event_id)
     result = (audit.details or {}).get("result", {})
     vendor_id = UUID(result["vendor_id"]) if result.get("vendor_id") else None
@@ -131,12 +131,22 @@ def project_event(db: Session, audit: AuditEvent, outbox: OutboxEvent) -> Canoni
             fields = (validation.snapshot.get("invoice_extraction") or {}).get("fields") or {}
             amount_minor, currency = fields.get("total_amount_minor"), fields.get("currency")
 
+    event_type = normalized_type(audit, result, case_status)
+    first_activation = None
+    if event_type == "VENDOR_ACTIVATED" and vendor_id is not None:
+        details = AuditEvent.details["result"]
+        earlier = select(AuditEvent.id).where(
+            AuditEvent.tenant_id == tenant, details["vendor_id"].astext == str(vendor_id),
+            details["transitions"].contains(["ACTIVE"]),
+            tuple_(AuditEvent.occurred_at, AuditEvent.id) < (audit.occurred_at, audit.id),
+        ).limit(1)
+        first_activation = db.scalar(earlier) is None
     agent = db.get(AgentIdentity, (tenant, audit.agent_id)) if audit.agent_id else None
     actor_type = "SYSTEM" if audit.system_actor else "HUMAN" if audit.actor_id else "AGENT"
     return CanonicalEvent(
         event_id=audit.id, tenant_id=tenant, trace_id=audit.trace_id,
         correlation_id=invoice_id or payment_id or vendor_id or UUID(audit.trace_id),
-        event_type=normalized_type(audit, result, case_status), event_timestamp=audit.occurred_at,
+        event_type=event_type, event_timestamp=audit.occurred_at,
         actor_id=audit.system_actor or audit.actor_id or audit.agent_id, actor_type=actor_type,
         agent_id=audit.agent_id, agent_kind=agent.kind if agent else None,
         action=audit.action, decision=audit.outcome, executed=result.get("executed"),
@@ -145,7 +155,7 @@ def project_event(db: Session, audit: AuditEvent, outbox: OutboxEvent) -> Canoni
         evidence_refs=result.get("evidence_ids", []), metadata={
             "amount_minor": amount_minor, "currency": currency,
             "duplicate_count": len(result["matches"]) if "matches" in result else None,
-            "case_id": case_id, "payment_version": result.get("payment_version"),
+            "case_id": case_id, "payment_version": result.get("payment_version"), "first_vendor_activation": first_activation,
             "approval_decision": result.get("approval_decision"), "reviewer_role": result.get("reviewer_role"),
             "attempt_id": result.get("attempt_id"), "operation_key": result.get("operation_key"),
             "prior_status": result.get("previous_status"), "incident_id": result.get("incident_id"),
