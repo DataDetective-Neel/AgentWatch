@@ -35,7 +35,8 @@ def rotate_bank(api, path):
     assert activate(api, path)["vendor_status"] == "ACTIVE"
 
 
-def prepare(setup, amount=3_000_000, *, future=False, category="materials", accepted=True, validate_now=True):
+def prepare(setup, amount=3_000_000, *, future=False, category="materials", accepted=True, validate_now=True,
+            number="INV-001"):
     api, _, _, now, template = setup
     terms = 30 if future else 0
     order(setup, accepted=1 if accepted else None, category=category, payment_terms_days=terms,
@@ -43,7 +44,7 @@ def prepare(setup, amount=3_000_000, *, future=False, category="materials", acce
               "quantity_ordered": "1", "unit_price_minor": amount, "tax_amount_minor": 0, "line_total_minor": amount,
           }])
     invoice_date = now.date()
-    row = submit(api, invoice(setup, quantity=1, subtotal_minor=amount, tax_minor=0, total_amount_minor=amount,
+    row = submit(api, invoice(setup, number=number, quantity=1, subtotal_minor=amount, tax_minor=0, total_amount_minor=amount,
                               due_date=(invoice_date + timedelta(days=terms)).isoformat(), lines=[{
                                   "po_line_number": 1, "description": "Castings", "quantity": "1",
                                   "unit_price_minor": amount, "tax_minor": 0, "line_total_minor": amount,
