@@ -123,7 +123,7 @@ class AuditEvent(Base):
         Index("ix_audit_tenant_actor_time", "tenant_id", "actor_id", "occurred_at"),
         Index("ix_audit_tenant_policy_time", "tenant_id", "policy_version_id", "occurred_at"),
         *(Index(f"ix_audit_tenant_subject_{name}", "tenant_id", text(f"(details['result']->>'{name}_id')"))
-          for name in ("vendor", "invoice", "payment", "case", "incident", "entity")),
+          for name in ("vendor", "invoice", "payment", "case", "incident", "entity", "po", "receipt")),
         Index(
             "uq_audit_idempotency", "tenant_id", "agent_id", "action", "idempotency_key", unique=True,
             postgresql_where=text("idempotency_key IS NOT NULL AND actor_id IS NULL"),

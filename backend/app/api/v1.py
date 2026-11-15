@@ -1,11 +1,16 @@
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Path, Request
+from pydantic import BaseModel
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
+from backend.app.api.dashboard import router as dashboard_router
 from backend.app.api.invoices import router as invoice_router
+from backend.app.api.incidents import router as incident_router
 from backend.app.api.payments import router as payment_router
+from backend.app.api.reviews import router as review_router
+from backend.app.api.vendor_registry import router as vendor_registry_router
 from backend.app.api.vendors import router as vendor_router
 from backend.app.core.database import Database
 from backend.app.core.security import Caller
@@ -32,6 +37,21 @@ from backend.app.services.policies import (
 router = APIRouter(prefix="/api/v1")
 tenant_router = APIRouter(prefix="/tenants/{tenant_id}")
 VersionNumber = Annotated[int, Path(ge=1, le=2_147_483_647)]
+
+
+class SessionRead(BaseModel):
+    tenant_id: str
+    company_name: str
+    user_id: str
+    roles: list[str]
+
+
+@router.get("/session", tags=["company"])
+def session(caller: Caller, db: Database) -> SessionRead:
+    if caller.kind != "human":
+        raise HTTPException(403, "The governance console requires a human identity")
+    tenant = db.get(Tenant, caller.tenant_id)
+    return SessionRead(tenant_id=tenant.id, company_name=tenant.name, user_id=caller.id, roles=sorted(caller.roles))
 
 
 @router.get("/health/live", tags=["health"])
@@ -121,4 +141,8 @@ def payment_evaluation(payment: PaymentEvaluation, caller: Caller, db: Database)
 tenant_router.include_router(vendor_router)
 tenant_router.include_router(invoice_router)
 tenant_router.include_router(payment_router)
+tenant_router.include_router(incident_router)
+tenant_router.include_router(review_router)
+tenant_router.include_router(vendor_registry_router)
+tenant_router.include_router(dashboard_router)
 router.include_router(tenant_router)

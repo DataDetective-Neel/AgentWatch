@@ -403,3 +403,46 @@ Run the development API with seeded policies against an isolated local database.
 ```
 
 See the [payment architecture, limitations, and Step 5 handoff](docs/payment-governance.md).
+
+## Governance console
+
+The Step 5 console uses the existing FastAPI and PostgreSQL service. It provides company analytics, agent activity, entity registers, a human review queue, incident investigations, audit search and transaction timelines, policy versions, and CSV reports. Revision `0005` adds investigation records and audit search indexes.
+
+Start and seed the development API using the setup above, then install the frontend with Node.js 20.19+ or 22.12+ and npm. Open the Vite URL and enter a human development bearer token from the seed output.
+
+```powershell
+cd frontend
+npm ci
+npm run dev
+```
+
+Open [AgentWatch Console](http://127.0.0.1:5173). The Vite proxy sends `/api` requests to the loopback API on port 8000. Set `AGENTWATCH_API_TARGET` before running Vite if your local API uses another port. The browser keeps the development token in memory for the open page. Signing out or reloading requires a fresh sign-in.
+
+### Run the dashboard demonstration
+
+Set the payment demo credentials listed above and run the following command against an isolated development database. It uses the same authenticated intake, review, scheduling, and simulator workflows as the payment demo and prints the IDs you can look up in the console.
+
+```powershell
+.venv\Scripts\python.exe -m scripts.demo_payments --console
+```
+
+- Sign in as `company-admin` to inspect the overview, the potential duplicate vendor case, and the held invoice awaiting verified receipts. Use `department-manager` to inspect the protected vendor and invoice evidence and make eligible review decisions.
+- Sign in as `finance-manager`, open **Human Approvals**, and approve the pending ₹8,50,000 payment after reviewing its invoice and beneficiary binding. The payment moves to `APPROVED`. Execution has its own state and audit events.
+- Inspect the separate changed-beneficiary payment in `HOLD`, the unknown execution in `RECONCILIATION_REQUIRED`, and the linked incident. `company-admin` and `auditor` can assign and update incident investigations.
+- Open the settled payment’s transaction timeline to follow the recorded vendor, invoice, approval, scheduling, and simulated execution events. Use **Audit Explorer** to search the execution trace ID printed by the demo.
+
+### Verify Step 5
+
+```powershell
+.venv\Scripts\python.exe -m pytest -q
+cd frontend
+npm test
+npm run build
+npx playwright install chromium
+cd ..
+.venv\Scripts\python.exe -m scripts.test_console
+```
+
+The browser test starts a real API and generates its own demo records and human credentials in an isolated PostgreSQL schema. It checks the admin investigation workflow, a real Finance Manager approval, the audit trace, authorization failures, and a second tenant. Playwright writes screenshots to `frontend/test-results`. See the [Step 6 handoff](docs/governance-console.md) for API boundaries, security assumptions, and known limitations.
+
+Screenshots from the running demo are available for the [overview](docs/screenshots/overview.png), [tablet overview](docs/screenshots/overview-tablet.png), [vendor review](docs/screenshots/vendor-review.png), [invoice investigation](docs/screenshots/invoice-investigation.png), [payment approval](docs/screenshots/payment-approval.png), [incident investigation](docs/screenshots/incident-investigation.png), and [audit trace](docs/screenshots/recorded-trace.png).

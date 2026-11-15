@@ -99,6 +99,7 @@ interface Extraction {
     subtotal_minor: Money
     tax_minor: Money
     total_amount_minor: Money
+    source_document_ref: string | null
     lines: InvoiceLine[]
   } | null
 }

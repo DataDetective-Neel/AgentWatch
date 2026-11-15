@@ -30,7 +30,7 @@ export function Badge({ value }: { value?: string | null }) {
   const status = value.toUpperCase()
   const tone = /^(REJECT|REJECTED|CRITICAL|FAILED|SUSPENDED|DISPUTED|RECONCILIATION_REQUIRED)$/.test(status) ? 'danger'
     : /^(HOLD|HIGH|MEDIUM|AWAITING|PENDING|REQUIRES|OPEN)/.test(status) || status === 'AWAITING_EVIDENCE' ? 'warning'
-    : /^(ALLOW|ACTIVE|APPROVE|APPROVED|VERIFIED|VALIDATED|PAID|RESOLVED|COMPLETED|SUCCESS)$/.test(status) ? 'success'
+    : /^(ALLOW|ACTIVE|APPROVE|APPROVED|VERIFIED|VALIDATED|PAID|RESOLVED|COMPLETED|SUCCESS|SUCCEEDED)$/.test(status) ? 'success'
     : /^(INVESTIGATING|SCHEDULED|EXECUTING)$/.test(status) ? 'info' : 'neutral'
   return <span className={`badge badge-${tone}`}><span aria-hidden="true" />{status === 'LOW' ? 'Low' : humanize(status)}</span>
 }
@@ -92,10 +92,11 @@ export function ReportButton({ report, params }: { report: string; params?: Para
   return <div className="report-action"><button type="button" className="button" disabled={pending} onClick={download}><Download size={16} />{pending ? 'Exporting…' : 'Export CSV'}</button>{error ? <ErrorMessage error={error} /> : null}</div>
 }
 
-export function ConfirmDialog({ title, description, confirmLabel = 'Confirm', pending, error, onCancel, onConfirm, children }: {
+export function ConfirmDialog({ title, description, confirmLabel = 'Confirm', confirmDisabled, pending, error, onCancel, onConfirm, children }: {
   title: string
   description?: string
   confirmLabel?: string
+  confirmDisabled?: boolean
   pending?: boolean
   error?: unknown
   onCancel: () => void
@@ -117,12 +118,12 @@ export function ConfirmDialog({ title, description, confirmLabel = 'Confirm', pe
   }, [])
 
   return <dialog ref={dialog} className="confirm-dialog" aria-label={title} onCancel={(event) => { event.preventDefault(); if (!pending) onCancel() }}>
-    <form onSubmit={(event) => { event.preventDefault(); if (!pending) onConfirm(event) }}>
+    <form onSubmit={(event) => { event.preventDefault(); if (!pending && !confirmDisabled) onConfirm(event) }}>
       <header><h2 ref={heading} tabIndex={-1}>{title}</h2><button type="button" className="button icon-button" aria-label="Close dialog" disabled={pending} onClick={onCancel}><X size={16} /></button></header>
       {description && <p className="muted">{description}</p>}
       {children}
       {error ? <ErrorMessage error={error} /> : null}
-      <footer><button type="button" className="button" disabled={pending} onClick={onCancel}>Cancel</button><button className="button primary" type="submit" disabled={pending}>{pending ? 'Saving…' : confirmLabel}</button></footer>
+      <footer><button type="button" className="button" disabled={pending} onClick={onCancel}>Cancel</button><button className="button primary" type="submit" disabled={pending || confirmDisabled}>{pending ? 'Saving…' : confirmLabel}</button></footer>
     </form>
   </dialog>
 }

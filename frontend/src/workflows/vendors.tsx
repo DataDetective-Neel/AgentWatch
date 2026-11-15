@@ -1,8 +1,8 @@
-import { Link, useParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router'
 import { useTenantQuery, type Page } from '../api'
 import { Badge, Fields, formatDate, humanize, PageHeader, PageState, Pagination, shortId } from '../components'
 import {
-  CaseHistory, Decisions, DOMAIN_ROLES, KeyLink, LIMIT, ListFilter, Panel, POLL,
+  canInspectReview, CaseHistory, Decisions, DOMAIN_ROLES, KeyLink, LIMIT, ListFilter, Panel, POLL,
   ReportButton, ReviewLink, Rules, Table, Timeline, useListParams, useRoles,
 } from './common'
 import type { Evidence, Vendor, VendorMatch, VendorScreening, VendorSummary } from './types'
@@ -10,6 +10,7 @@ import type { Evidence, Vendor, VendorMatch, VendorScreening, VendorSummary } fr
 const STATUSES = ['DRAFT', 'PENDING_VERIFICATION', 'PENDING_REVIEW', 'VERIFIED', 'ACTIVE', 'REJECTED', 'SUSPENDED']
 
 export function Vendors() {
+  const canInspect = canInspectReview('vendor', useRoles())
   const { selected, offset, update } = useListParams(STATUSES)
   const query = useTenantQuery<Page<Vendor & VendorSummary>>('/dashboard/vendors', { status: selected || undefined, limit: LIMIT, offset }, POLL)
   const rows = query.data?.items ?? []
@@ -29,7 +30,7 @@ export function Vendors() {
                 <td>{row.bank_status ? <Badge value={row.bank_status} /> : '—'}</td>
                 <td>{row.duplicate_status ? <Badge value={row.duplicate_status} /> : '—'}</td>
                 <td>{row.pending_evidence?.length ? row.pending_evidence.map(humanize).join(', ') : '—'}</td>
-                <td>{row.open_review_case_id ? <ReviewLink item={{ kind: 'vendor', case_id: row.open_review_case_id }} /> : '—'}</td>
+                <td>{row.open_review_case_id ? canInspect ? <ReviewLink item={{ kind: 'vendor', case_id: row.open_review_case_id }} /> : <span title={row.open_review_case_id}>{shortId(row.open_review_case_id)}</span> : '—'}</td>
                 <td>{formatDate(row.updated_at)}</td>
               </tr>
             ))}
@@ -112,7 +113,7 @@ export function VendorDetail() {
                 'Bank-account version': screen?.bank_account_version ? `v${screen.bank_account_version}` : '—',
                 'Duplicate screening': screen?.duplicate_status ? <Badge value={screen.duplicate_status} /> : '—',
                 'Pending evidence': <Rules values={screen?.pending_evidence} empty={screen ? 'None recorded' : '—'} />,
-                'Open review': screen?.open_review_case_id ? <ReviewLink item={{ kind: 'vendor', case_id: screen.open_review_case_id }}>Inspect review case</ReviewLink> : '—',
+                'Open review': screen?.open_review_case_id ? canInspectReview('vendor', roles) ? <ReviewLink item={{ kind: 'vendor', case_id: screen.open_review_case_id }}>Inspect review case</ReviewLink> : shortId(screen.open_review_case_id) : '—',
               }} />
             </Panel>
           </div>
@@ -132,7 +133,7 @@ export function VendorDetail() {
             </Panel>
           )}
           {screen?.matches && <Panel title="Duplicate candidates"><DuplicateMatches matches={screen.matches} /></Panel>}
-          <CaseHistory key={id} kind="vendor" id={id} />
+          <CaseHistory key={id} kind="vendor" id={id} summary={screen?.review_cases} />
           <Timeline kind="vendor" id={id} />
         </>
       )}

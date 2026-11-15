@@ -41,6 +41,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request.state.trace_id = uuid4().hex
         response = await call_next(request)
         response.headers["X-Trace-ID"] = request.state.trace_id
+        if request.headers.get("Authorization"):
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     @app.exception_handler(RequestValidationError)

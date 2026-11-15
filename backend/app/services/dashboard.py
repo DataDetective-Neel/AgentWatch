@@ -4,7 +4,7 @@ from io import StringIO
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import String, and_, case, cast, false, func, literal_column, or_, select
+from sqlalchemy import Date, String, and_, case, cast, false, func, literal_column, or_, select
 from sqlalchemy.orm import Session
 
 from backend.app.core.security import INVOICE_REVIEWER, RECEIPT_VERIFIER, REVIEWER_ROLE, VERIFIER_ROLE, Identity
@@ -13,8 +13,10 @@ from backend.app.models.incidents import Incident
 from backend.app.models.invoices import Invoice, InvoiceReviewCase
 from backend.app.models.payments import PaymentReconciliation, PaymentRequest
 from backend.app.models.vendors import Vendor, VendorReviewCase
-from backend.app.schemas.dashboard import AuditPage, AuditRead, Count, DashboardSummary, TrendPoint
-from backend.app.services.payments import TENANT_READ_ROLES, visible_payments
+from backend.app.schemas.dashboard import (
+    AuditFilters, AuditPage, AuditPageFilters, AuditRead, Count, DashboardFilters, DashboardSummary, TrendPoint,
+)
+from backend.app.services.payments import COMPANY_TIMEZONE, TENANT_READ_ROLES, visible_payments
 
 
 DOMAIN_ROLES = {
@@ -68,7 +70,7 @@ AGENT_KIND = func.coalesce(AgentIdentity.kind, case(*(
 )))
 
 
-def date_filtered(query, column, filters):
+def date_filtered(query, column, filters: DashboardFilters):
     if filters.start is not None:
         query = query.where(column >= filters.start)
     if filters.end is not None:
@@ -82,7 +84,7 @@ def agent_filtered(query, agent, identity_column, kind):
     return query.where(kind == agent if agent in DOMAIN_ROLES else identity_column == agent)
 
 
-def audit_query(tenant_id: str, caller: Identity, filters):
+def audit_query(tenant_id: str, caller: Identity, filters: DashboardFilters):
     query = (select(AuditEvent, AGENT_KIND.label("agent_kind"), PolicyVersion.version)
              .outerjoin(AgentIdentity, and_(AgentIdentity.tenant_id == AuditEvent.tenant_id,
                                             AgentIdentity.id == AuditEvent.agent_id))
@@ -102,7 +104,7 @@ def audit_query(tenant_id: str, caller: Identity, filters):
     return agent_filtered(query, filters.agent, AuditEvent.agent_id, AGENT_KIND)
 
 
-def filtered_audit(tenant_id, caller, filters):
+def filtered_audit(tenant_id: str, caller: Identity, filters: AuditFilters):
     query = audit_query(tenant_id, caller, filters)
     for name, column in (("actor", AuditEvent.actor_id), ("action", AuditEvent.action), ("decision", AuditEvent.outcome),
                          ("policy_version_id", AuditEvent.policy_version_id), ("trace_id", AuditEvent.trace_id)):
@@ -136,6 +138,9 @@ def audit_read(row, caller: Identity) -> AuditRead:
     ) if result.get(key)}
     if "http_status" in metadata:
         details["http_status"] = metadata["http_status"]
+    if entity_type == "incident":
+        details.update({key: result[key] for key in ("entity_type", "entity_id", "source_event_id", "assigned_reviewer_id")
+                        if result.get(key)})
     can_read_evidence = bool(caller.roles & TENANT_READ_ROLES) or entity_type == "vendor"
     return AuditRead(
         id=event.id, occurred_at=event.occurred_at.astimezone(UTC), actor_id=event.actor_id,
@@ -149,7 +154,8 @@ def audit_read(row, caller: Identity) -> AuditRead:
     )
 
 
-def page_events(db: Session, query, caller: Identity, filters, *, chronological: bool = False) -> AuditPage:
+def page_events(db: Session, query, caller: Identity, filters: AuditPageFilters, *,
+                chronological: bool = False) -> AuditPage:
     total = db.scalar(select(func.count()).select_from(query.with_only_columns(AuditEvent.id).subquery()))
     order = ((AuditEvent.occurred_at, AuditEvent.id) if chronological
              else (AuditEvent.occurred_at.desc(), AuditEvent.id.desc()))
@@ -209,7 +215,7 @@ def transaction_scope(db: Session, tenant_id: str, caller: Identity, kind: str, 
     return or_(*related)
 
 
-def report_query(tenant_id, caller, report, filters):
+def report_query(tenant_id: str, caller: Identity, report: str, filters: AuditFilters):
     query = filtered_audit(tenant_id, caller, filters)
     domain = REPORT_DOMAINS.get(report)
     if domain is not None:
@@ -245,10 +251,10 @@ def csv_events(rows, caller: Identity):
         yield output.getvalue()
 
 
-def summary(db: Session, tenant_id: str, caller: Identity, filters) -> DashboardSummary:
+def summary(db: Session, tenant_id: str, caller: Identity, filters: DashboardFilters) -> DashboardSummary:
     audit = audit_query(tenant_id, caller, filters)
-    protected = audit.where(AuditEvent.outcome.in_(PROTECTED_OUTCOMES)).subquery()
-    occurred_on = cast(func.timezone("UTC", protected.c.occurred_at), TrendPointDate()).label("date")
+    protected = audit.where(AuditEvent.outcome.in_(PROTECTED_OUTCOMES), AGENT_KIND.is_not(None)).subquery()
+    occurred_on = cast(func.timezone(COMPANY_TIMEZONE.key, protected.c.occurred_at), Date()).label("date")
     allow = func.count().filter(protected.c.outcome == "ALLOW")
     hold = func.count().filter(protected.c.outcome.in_(("HOLD", "REQUIRES_REVIEW")))
     reject = func.count().filter(protected.c.outcome == "REJECT")
@@ -262,20 +268,22 @@ def summary(db: Session, tenant_id: str, caller: Identity, filters) -> Dashboard
         .group_by(protected.c.agent_kind).order_by(protected.c.agent_kind)
     )]
     recent = [audit_read(row, caller) for row in db.execute(
-        audit.where(AuditEvent.outcome.in_(("HOLD", "REQUIRES_REVIEW", "REJECT")))
+        audit.where(AuditEvent.outcome.in_(("HOLD", "REQUIRES_REVIEW", "REJECT")), AGENT_KIND.is_not(None))
         .order_by(AuditEvent.occurred_at.desc(), AuditEvent.id.desc()).limit(8)
     )]
-    # The date window for incidents follows case creation, independently of its triggering action.
-    sources = audit_query(tenant_id, caller, filters.model_copy(update={"start": None, "end": None}))
-    incident_counts = date_filtered(
-        select(Incident.severity, func.count()).where(
-            Incident.tenant_id == tenant_id, Incident.status.in_(OPEN_INCIDENT_STATUSES),
-            Incident.source_event_id.in_(sources.with_only_columns(AuditEvent.id)),
-        ), Incident.created_at, filters,
-    )
-    severities = [Count(label=label, count=count) for label, count in db.execute(
-        incident_counts.group_by(Incident.severity).order_by(Incident.severity)
-    )]
+    severities = []
+    if caller.roles & TENANT_READ_ROLES:
+        # The incident date window follows case creation and the agent follows its source event.
+        sources = audit_query(tenant_id, caller, DashboardFilters(agent=filters.agent))
+        incident_counts = date_filtered(
+            select(Incident.severity, func.count()).where(
+                Incident.tenant_id == tenant_id, Incident.status.in_(OPEN_INCIDENT_STATUSES),
+                Incident.source_event_id.in_(sources.with_only_columns(AuditEvent.id)),
+            ), Incident.created_at, filters,
+        )
+        counts = dict(db.execute(incident_counts.group_by(Incident.severity)).all())
+        severities = [Count(label=label, count=counts[label]) for label in ("CRITICAL", "HIGH", "MEDIUM", "LOW")
+                      if label in counts]
     metrics, approvals = business_metrics(db, tenant_id, caller, filters)
     metrics.update(
         total_protected_actions=sum(entry.count for entry in decisions), allowed_actions=decisions[0].count,
@@ -287,7 +295,7 @@ def summary(db: Session, tenant_id: str, caller: Identity, filters) -> Dashboard
                             severities=severities, recent=recent, approvals=approvals)
 
 
-def business_metrics(db: Session, tenant_id: str, caller: Identity, filters):
+def business_metrics(db: Session, tenant_id: str, caller: Identity, filters: DashboardFilters):
     metrics = dict.fromkeys(("verified_vendors", "validated_invoices", "scheduled_payments",
                              "simulated_payments_completed", "payments_requiring_reconciliation"), 0)
     pending = dict.fromkeys(("Vendor reviews", "Invoice disputes", "Payment approvals", "Payment reconciliation"), 0)

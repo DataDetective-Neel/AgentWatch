@@ -106,9 +106,9 @@ def get_incident(db: Session, tenant_id: str, incident_id: UUID, *, lock: bool =
 def check_assignee(db: Session, tenant_id: str, user_id: str | None) -> None:
     if user_id is not None and db.scalar(select(UserRole.role_name).where(
         UserRole.tenant_id == tenant_id, UserRole.user_id == user_id,
-        UserRole.role_name.in_(TENANT_READ_ROLES),
+        UserRole.role_name.in_(EDITORS),
     ).limit(1)) is None:
-        raise HTTPException(422, "Assignee must have access to incidents in this company")
+        raise HTTPException(422, "Assignee must be an incident editor in this company")
 
 
 def projection(row: Incident, source: AuditEvent) -> IncidentRead:
