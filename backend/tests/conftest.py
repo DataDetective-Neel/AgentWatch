@@ -1,4 +1,6 @@
 import os
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from uuid import uuid4
 
 import pytest
@@ -49,3 +51,14 @@ def api(database):
 
 def auth(tokens, identity):
     return {"Authorization": f"Bearer {tokens[identity]}"}
+
+
+def race(action, *inputs):
+    ready = Barrier(len(inputs), timeout=15)
+
+    def run(value):
+        ready.wait()
+        return action(value)
+
+    with ThreadPoolExecutor(max_workers=len(inputs)) as pool:
+        return list(pool.map(run, inputs))

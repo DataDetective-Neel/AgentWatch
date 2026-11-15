@@ -29,6 +29,7 @@ def test_risk_api_is_empty_and_tenant_authorized(api, monkeypatch):
     assert metrics["pending_outbox"] == metrics["local_pending"] > 0
 
 
+@pytest.mark.reliability
 def test_late_bank_change_opens_evidence_backed_incident_once(payments):
     from backend.app.services.analytics import process_analytics_batch
 

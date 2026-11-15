@@ -10,6 +10,8 @@ from backend.app.models import AgentIdentity, OutboxEvent, Tenant
 from backend.app.models.analytics import AnalyticsEventRecord
 from test_analytics_events import TENANT, source
 
+pytestmark = pytest.mark.reliability
+
 
 @pytest.fixture
 def sessions(database):

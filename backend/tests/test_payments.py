@@ -1,10 +1,10 @@
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import text
 
+from conftest import race
 from test_invoices import ROOT, call, invoice, order, procurement, submit, validate
 from test_vendors import activate, attest, submit as submit_evidence
 
@@ -173,6 +173,7 @@ def test_bank_rotation_invalidates_approvals(payments):
     assert review(api, refreshed, FINANCE)["status"] == "APPROVED"
 
 
+@pytest.mark.reliability
 def test_future_payment_survives_a_worker_restart(payments):
     api = payments[0]
     payment = propose_payment(api, prepare(payments, future=True))
@@ -186,12 +187,12 @@ def test_future_payment_survives_a_worker_restart(payments):
     assert (due_at.astimezone(UTC).hour, due_at.minute) == (18, 30)
 
 
+@pytest.mark.reliability
 def test_concurrent_jobs_have_one_durable_operation(payments):
     api = payments[0]
     payment = propose_payment(api, prepare(payments))
     schedule(api, payment)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        list(pool.map(lambda _: poll(api), range(2)))
+    assert all(race(lambda _: poll(api), 0, 1))
     poll(api)
     assert payment_status(api, payment) == "PAID"
     attempts = call(api, "GET", f"{PAYMENTS}/{payment['payment_id']}/attempts", actor=AGENT)
@@ -223,6 +224,7 @@ def test_worker_audit_distinguishes_executor_from_proposing_agent(payments):
     assert projection["agent_id"] == AGENT
 
 
+@pytest.mark.reliability
 def test_concurrent_proposals_cannot_reserve_the_same_invoice(payments):
     api = payments[0]
     invoice_id = prepare(payments)
@@ -232,8 +234,7 @@ def test_concurrent_proposals_cannot_reserve_the_same_invoice(payments):
         return client.post(PAYMENTS, json={"invoice_id": invoice_id},
                            headers={"Authorization": f"Bearer {tokens[AGENT]}", "Idempotency-Key": key})
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        responses = list(pool.map(propose, ("different-key-one", "different-key-two")))
+    responses = race(propose, "different-key-one", "different-key-two")
     assert sorted(response.status_code for response in responses) == [201, 409]
 
 
@@ -298,6 +299,7 @@ def test_pre_execution_revalidates_after_claim_commit(payments):
         assert db.scalar(text("SELECT count(*) FROM simulated_payment_operations")) == 0
 
 
+@pytest.mark.reliability
 @pytest.mark.parametrize("event_type", ["PAYMENT_PROPOSE", "PAYMENT_CLAIM", "PAYMENT_SIMULATE"])
 def test_outbox_rollback_and_worker_recovery(payments, event_type):
     api = payments[0]
