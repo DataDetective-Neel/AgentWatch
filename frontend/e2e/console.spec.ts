@@ -127,11 +127,15 @@ test('company oversight, switched reviewer, protected approval, incident and tra
   await trace.click()
   await expect(page.getByRole('heading', { name: 'Audit trace', exact: true })).toBeVisible()
   await expect(page.getByText(/payment simulate/i).first()).toBeVisible()
+  await expect(page.getByText('payment-worker', { exact: true }).first()).toBeVisible()
   await capture(page, 'recorded-trace', directory)
   const timeline = await request.get(`${tenant}/audit/timeline/payment/${fixture.settled_payment_id}`, { headers: headers(finance) })
-  const actions = (await timeline.json()).items.map((event: { action: string }) => event.action)
+  const events = (await timeline.json()).items
+  const actions = events.map((event: { action: string }) => event.action)
   expect(actions).toEqual(expect.arrayContaining(['VENDOR_CREATE', 'VENDOR_ACTIVATE', 'INVOICE_SUBMIT', 'INVOICE_VALIDATE',
     'PAYMENT_PROPOSE', 'PAYMENT_REVIEW', 'PAYMENT_SCHEDULE_REQUEST', 'PAYMENT_SIMULATE']))
+  expect(events.find((event: { action: string }) => event.action === 'PAYMENT_SIMULATE'))
+    .toMatchObject({ actor_id: 'payment-worker', agent_id: 'payment-agent-01', status: 'PAID' })
 })
 
 test('overview stays navigable at tablet width', async ({ page }, testInfo) => {

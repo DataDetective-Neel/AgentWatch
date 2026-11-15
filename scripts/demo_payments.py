@@ -9,14 +9,18 @@ from time import monotonic, sleep
 from uuid import uuid4
 
 from httpx2 import Client
+from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from agents.invoice import InvoiceAgent
 from agents.payment import PaymentAgent
 from agents.vendor import VendorAgent
+from backend.app.core.analytics_config import AnalyticsSettings
 from backend.app.core.config import Settings
 from backend.app.core.database import make_engine
+from backend.app.models.analytics import RiskFinding
 from backend.app.schemas.vendors import EvidenceSubmission
+from backend.app.services.analytics_delivery import WarehouseSink, delivery_metrics, poll_analytics
 from backend.app.services.payment_worker import process_payment
 from scripts.seed import TENANT_ID
 
@@ -115,10 +119,14 @@ def run_demo(client: Client, base: str, sessions, tokens, *, console=False) -> d
 
     if console:
         _, settled = propose("settled", 85_000_000)
+        expect("INR 8,50,000 policy requirement", settled.missing_roles, ["FINANCE_MANAGER"])
+        expect("Scheduling before approval", payments.schedule(settled.payment_id).status, "PENDING_APPROVAL")
         expect("Settled payment approval", review(settled, "finance")["status"], "APPROVED")
         expect("Settled payment scheduled", payments.schedule(settled.payment_id).status, "SCHEDULED")
         paid = job(settled)
         expect("Simulated payment executed", paid.status, "PAID")
+        execution = payments.execution(settled.payment_id)
+        expect("Durable settlement", (execution.status, execution.attempt.operation_key), ("PAID", settled.payment_id))
 
         _, unknown = propose("unknown", 3_000_000)
         expect("Unknown payment scheduled", payments.schedule(unknown.payment_id).status, "SCHEDULED")
@@ -232,14 +240,52 @@ def run_demo(client: Client, base: str, sessions, tokens, *, console=False) -> d
     raise RuntimeError("Reconciliation did not confirm settlement")
 
 
+def run_console_demo(client: Client, base: str, sessions, tokens, *, sink: WarehouseSink | None = None) -> dict[str, str]:
+    records = run_demo(client, base, sessions, tokens, console=True)
+    mode = "snowflake" if sink is not None else "local"
+    for _ in range(20):
+        if not poll_analytics(sessions, sink):
+            raise RuntimeError("Analytics delivery reported a failure. Check the worker logs and pipeline status.")
+        with sessions() as db:
+            metrics = delivery_metrics(db, TENANT_ID, mode)
+        if not metrics["pending_outbox"]:
+            break
+    else:
+        raise RuntimeError("Analytics still has pending demo events.")
+    if metrics["dead_letter_events"]:
+        raise RuntimeError("Analytics has quarantined events. Check the pipeline status.")
+
+    with sessions() as db:
+        finding = db.scalar(select(RiskFinding).where(
+            RiskFinding.tenant_id == TENANT_ID, RiskFinding.rule_id == "R1",
+            RiskFinding.payment_id == records["finance_payment_id"],
+        ))
+        if finding is None:
+            raise RuntimeError("Expected a bank-change finding for the demo.")
+        records["risk_finding_id"] = str(finding.finding_id)
+
+    root = f"{base.rstrip('/')}/api/v1/tenants/{TENANT_ID}"
+    headers = {"Authorization": f"Bearer {tokens['admin']}"}
+    finding = client.get(f"{root}/risk/findings/{records['risk_finding_id']}", headers=headers)
+    finding.raise_for_status()
+    audit = client.get(f"{root}/audit/traces/{records['settled_trace_id']}", headers=headers)
+    audit.raise_for_status()
+    if not any(row["action"] == "PAYMENT_SIMULATE" and row["status"] == "PAID" for row in audit.json()):
+        raise RuntimeError("Expected the settled payment in the authenticated audit trace.")
+    print(f"Analytics | {mode}, settlement trace and R1 finding available in the console", flush=True)
+    return records
+
+
 def main() -> None:
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8000")
-    parser.add_argument("--console", action="store_true", help="Prepare open cases and settled traces for the dashboard")
+    parser.add_argument("--console", action="store_true", help="Run the settlement and analytics demo for the console")
     args = parser.parse_args()
     settings = Settings()
     tokens = {actor: os.environ.get(name) for actor, name in TOKEN_NAMES.items()}
-    missing = [TOKEN_NAMES[actor] for actor, token in tokens.items() if not token]
+    console_actors = {"admin", "finance", "vendor", "invoice", "payment", "bank"}
+    missing = [TOKEN_NAMES[actor] for actor, token in tokens.items()
+               if not token and (not args.console or actor in console_actors)]
     if missing:
         parser.error("Set development credentials: " + ", ".join(missing))
     if settings.app_env != "development":
@@ -247,9 +293,18 @@ def main() -> None:
     engine = make_engine(settings.database_url)
     try:
         with Client(timeout=30) as client:
-            records = run_demo(client, args.url, sessionmaker(engine), tokens, console=args.console)
-            if records:
+            sessions = sessionmaker(engine)
+            if args.console:
+                analytics = AnalyticsSettings()
+                sink = None
+                if analytics.mode == "snowflake":
+                    from backend.app.services.snowflake import SnowflakeSink
+
+                    sink = SnowflakeSink(analytics.snowflake_config())
+                records = run_console_demo(client, args.url, sessions, tokens, sink=sink)
                 print(dumps(records, indent=2))
+            else:
+                run_demo(client, args.url, sessions, tokens)
     finally:
         engine.dispose()
 
