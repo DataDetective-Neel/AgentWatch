@@ -104,6 +104,9 @@ class VendorBankAccount(Base):
             ["vendor_evidence.tenant_id", "vendor_evidence.vendor_id", "vendor_evidence.evidence_id"],
         ),
         UniqueConstraint("tenant_id", "vendor_id", "evidence_id", name="uq_bank_evidence"),
+        UniqueConstraint("tenant_id", "vendor_id", "account_ref_id", "bank_account_version", name="uq_bank_payment_binding"),
+        UniqueConstraint("tenant_id", "vendor_id", "bank_account_version", name="uq_bank_vendor_version"),
+        CheckConstraint("bank_account_version > 0", name="ck_bank_account_version"),
         CheckConstraint("verification_status = 'VERIFIED'", name="ck_bank_attested"),
         CheckConstraint("masked_account_reference ~ '^bank_[0-9a-f]{32}$'", name="ck_bank_reference"),
         Index("ix_bank_tenant_reference", "tenant_id", "masked_account_reference"),
@@ -117,6 +120,7 @@ class VendorBankAccount(Base):
     verification_status: Mapped[str] = mapped_column(String(16))
     verification_version: Mapped[int]
     verified_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    bank_account_version: Mapped[int] = mapped_column(server_default=text("1"))
 
 
 class VendorReviewCase(Base):

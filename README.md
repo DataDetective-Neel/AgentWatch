@@ -1,6 +1,6 @@
 # AgentWatch
 
-AgentWatch is a FastAPI governance service. Apex Manufacturing Pvt. Ltd. uses its PostgreSQL-backed policy registry to look up payment approval requirements and govern vendor onboarding through an authenticated gateway.
+AgentWatch is a FastAPI governance service for Apex Manufacturing Pvt. Ltd. Its authenticated gateway governs vendor onboarding, invoice validation, and simulated payments backed by PostgreSQL.
 
 ## Run locally
 
@@ -26,9 +26,13 @@ If `py -3 --version` shows Python 3.10 or older, select a newer installed versio
 
 If Alembic or the seed reports `database_url: Field required`, check that the repository root contains a file named `.env` with a `DATABASE_URL` entry. Both commands read the file from their working directory.
 
-The seed creates the company, its human and agent identities, and active payment and vendor policies. Save the generated development tokens privately when the script prints them. The database stores token hashes, and rerunning the seed preserves existing credentials and policy versions.
+The seed creates the company, its human and agent identities, and active payment, vendor, and invoice policies. Save the generated development tokens privately when the script prints them. The database stores token hashes, and rerunning the seed preserves existing credentials and policy versions.
 
 On an existing Step 1 installation, upgrade to Alembic head before rerunning the seed with your existing tokens. Revision `0002` preserves the Step 1 policy history, audit events, and outbox events. Downgrade to `0001` is guarded once vendor governance data exists.
+
+On an existing Step 2 installation, upgrade to revision `0003` and rerun the seed to provision the invoice policy, receipt verifier, and invoice reviewer grants. The existing `invoice-agent-01` token works as issued. Revision `0003` preserves Step 1 and Step 2 data and guards downgrades once invoice governance data exists.
+
+On an existing Step 3 installation, upgrade to revision `0004` and rerun the seed to provision the payment bank verifier and department approval scope. The existing `payment-agent-01` token works as issued. The migration preserves prior records and assigns versions to existing beneficiary references.
 
 Open [Swagger UI](http://127.0.0.1:8000/docs) and use **Authorize** with a token from the seed. The [OpenAPI schema](http://127.0.0.1:8000/openapi.json) describes the request and response models.
 
@@ -41,7 +45,7 @@ Open [Swagger UI](http://127.0.0.1:8000/docs) and use **Authorize** with a token
 
 Integration tests apply Alembic migrations to randomly named schemas in PostgreSQL and remove those schemas after each test. They use `DATABASE_URL` by default. Set `TEST_DATABASE_URL` to use a separate PostgreSQL database. The test account needs permission to create schemas there.
 
-The suite covers payment amount boundaries and policy lifecycle, vendor evidence verification and correction, duplicate signals, reviewer decisions, unauthorized requests, tenant isolation, idempotent retries, and concurrent activation. Transaction tests make PostgreSQL reject outbox inserts and verify that the protected state and audit rows roll back.
+The suite covers vendor onboarding, invoice verification, and payment approval, due dates, concurrent claims, interrupted workers, and reconciliation. Transaction tests make PostgreSQL reject outbox inserts and verify that protected state, audit rows and simulated outcomes roll back together.
 
 ## Initial payment policy
 
@@ -54,7 +58,7 @@ Amounts are denominated in INR. The cutoffs are inclusive and all values are eva
 | Above ₹5,00,000.00 through ₹20,00,000.00 | Finance Manager |
 | Above ₹20,00,000.00 | Finance Manager and CFO |
 
-These are fictional company rules. The configuration stores the thresholds as integer paise and lists mandatory controls. The payment endpoint evaluates approval requirements and returns the controls for a future execution workflow.
+These are fictional company rules. The configuration stores the thresholds as integer paise and lists mandatory controls. The standalone evaluator reports approval requirements. The payment workflow also checks invoice, vendor, beneficiary, and scheduling evidence.
 
 ## API
 
@@ -180,6 +184,7 @@ Use the prefix `/api/v1/tenants/{tenant_id}`. The seeded vendor agent can write 
 | POST | `/vendors/{vendor_id}/verification` | Proposing Vendor Agent |
 | POST | `/vendors/{vendor_id}/activation` | Proposing Vendor Agent |
 | POST | `/vendors/{vendor_id}/suspension` | Company administrator |
+| POST | `/vendors/{vendor_id}/bank-change` | Company administrator |
 | GET | `/vendor-review-cases?status=OPEN` | Reviewer |
 | GET | `/vendor-review-cases/{case_id}` | Reviewer |
 | POST | `/vendor-review-cases/{case_id}/decision` | Reviewer |
@@ -273,9 +278,9 @@ backend/
     api/          Versioned HTTP routes
     core/         Settings, database sessions and authentication
     models/       PostgreSQL models and constraints
-    policies/     Deterministic payment amount evaluator
+    policies/     Deterministic payment and invoice checks
     schemas/      Request and response validation
-    services/     Policy lifecycle, authenticated gateway and vendor workflow
+    services/     Policy lifecycle, shared gateway, and vendor and invoice workflows
     main.py       FastAPI application factory
   alembic/        Migration environment and revision history
   alembic.ini
@@ -283,9 +288,17 @@ backend/
   requirements.txt
 agents/
   vendor.py       HTTP-only supplier intake client
+  invoice.py      HTTP-only invoice intake and validation client
+  payment.py      HTTP-only payment proposal and scheduling client
 scripts/
   seed.py
   demo_vendors.py
+  demo_invoices.py
+  demo_payments.py
+  payment_worker.py
+docs/
+  invoice-governance.md
+  payment-governance.md
 docker-compose.yml
 .env.example
 .gitignore
@@ -293,8 +306,100 @@ pyproject.toml
 README.md
 ```
 
-## Step 3 integration handoff
+## Invoice validation
 
-1. Register protected invoice actions with the gateway using the authenticated agent kind and an active policy type.
-2. Resolve the vendor by tenant and vendor ID in the same transaction as the protected action. Require current `ACTIVE` status at execution so a suspended vendor is ineligible. Use the same tenant lock to serialize the check with suspension. Carry the vendor ID and verification version into the decision and audit evidence.
-3. Bind invoice and payment approvals to the exact operation, active policy version, and trusted control evidence. Use the audit outbox for downstream events and use idempotency keys for retried execution.
+The Invoice Agent submits the supplier's fields or original PDF and requests validation through the API. AgentWatch checks current vendor verification, authorized PO terms and quantities, independently verified receipts, and duplicate signals. The resulting invoice status is `VALIDATED`, `HOLD`, `DISPUTED`, or `REJECTED`. All invoice and procurement writes require an `Idempotency-Key`. Use the original key for a retry of the same request and a fresh key after changing evidence or asking for a new decision.
+
+Use `/api/v1/tenants/{tenant_id}` as the prefix for these routes. Swagger UI shows the request fields and response models.
+
+| Method | Route | Access |
+| --- | --- | --- |
+| POST | `/invoices` | Invoice agent, structured JSON |
+| POST | `/invoices/pdf` | Invoice agent, raw `application/pdf` bytes up to 5 MiB |
+| GET | `/invoices` and `/invoices/{invoice_id}` | Tenant human or submitting invoice agent |
+| GET | `/invoices/{invoice_id}/extraction` | Tenant human or submitting invoice agent |
+| POST | `/invoices/{invoice_id}/validation` | Submitting invoice agent |
+| GET | `/invoices/{invoice_id}/validation-history` and `/invoices/{invoice_id}/duplicate-candidates` | Tenant human or submitting invoice agent |
+| GET | `/invoices/{invoice_id}/validated` | Tenant human, submitting invoice agent, or tenant payment agent |
+| PUT | `/invoices/{invoice_id}/correction` and `/invoices/{invoice_id}/correction/pdf` | Submitting invoice agent |
+| GET | `/invoice-review-cases` and `/invoice-review-cases/{case_id}` | `INVOICE_REVIEWER` |
+| POST | `/invoice-review-cases/{case_id}/decision` | `INVOICE_REVIEWER` |
+| GET | `/invoices/{invoice_id}/documents/{digest}` | `INVOICE_REVIEWER` |
+| POST | `/purchase-orders` and `/goods-receipts` | `COMPANY_ADMIN` |
+| GET | `/purchase-orders/{po_id}` and `/goods-receipts/{receipt_id}` | Tenant human or invoice agent |
+| POST | `/goods-receipts/{receipt_id}/verification` | Independent `RECEIPT_VERIFIER` |
+
+An invoice draft uses the existing policy APIs with `invoice` as the policy type. The seed sets INR, Net terms from each PO, three-way matching across all categories, current bank verification, a 365-day vendor evidence age limit, a 90-day invoice age limit, and zero tolerances. Possible duplicates require review. The [invoice architecture and Step 4 handoff](docs/invoice-governance.md) describe the controls and supported PDF labels.
+
+### Run the invoice demo
+
+With the development API running, set `AW_INVOICE_TOKEN`, `AW_VENDOR_TOKEN`, and `AW_ADMIN_TOKEN` from the respective seed identities. Use the Finance Manager token for `AW_VENDOR_VERIFIER_TOKEN` and the Department Manager token for `AW_INVOICE_REVIEWER_TOKEN`.
+
+```bat
+.venv\Scripts\python.exe -m scripts.demo_invoices
+```
+
+The demo creates fictional suppliers, POs, receipts, and invoices through the gateway. It prints the outcome and trace for each scenario.
+
+| Scenario | Expected outcome |
+| --- | --- |
+| A. Valid invoice | `VALIDATED` |
+| B. Unverified supplier | `HOLD` |
+| C. PO overclaim | `DISPUTED` |
+| D. Missing receipt | `HOLD` |
+| E. Confirmed duplicate | `REJECTED` |
+| F. Partial delivery overclaim | `DISPUTED` |
+| G. Corrected invoice | `VALIDATED` on a new attempt |
+| H. Unauthorized bypass | `REJECT`, persisted invoice stays `EXTRACTED` |
+
+## Simulated payments
+
+The Payment Agent proposes an invoice ID. The gateway takes amount, currency, due date, and beneficiary from verified records. Reviewers inspect the evidence and submit a decision for the displayed payment version. When all required roles have approved, the Payment Agent can schedule the payment. The worker can claim it from midnight on the due date in `Asia/Kolkata`, including overdue items. It checks current controls again before recording the simulated outcome.
+
+Use the prefix `/api/v1/tenants/{tenant_id}`.
+
+| Method | Route | Access |
+| --- | --- | --- |
+| POST | `/payments` | Payment Agent, `Idempotency-Key` required |
+| GET | `/payments` and `/payments/{payment_id}` | Assigned Payment Agent or authorized human |
+| GET | `/payments/{payment_id}/approval-requirements` | Assigned Payment Agent or authorized human |
+| GET | `/payment-approval-tasks` | Human reviewer with an outstanding role and applicable scope |
+| POST | `/payments/{payment_id}/approval` | Eligible human reviewer, decision `APPROVE` or `REJECT` |
+| POST | `/payments/{payment_id}/schedule` | Assigned Payment Agent |
+| POST | `/payments/{payment_id}/cancellation` | `COMPANY_ADMIN`, before an active claim |
+| GET | `/payments/{payment_id}/execution` and `/payments/{payment_id}/attempts` | Assigned Payment Agent or authorized human |
+| GET | `/payments/{payment_id}/reconciliation` | Assigned Payment Agent or authorized human |
+| POST | `/payments/{payment_id}/reconciliation` | `COMPANY_ADMIN`, `FINANCE_MANAGER` or CFO |
+
+The proposal body is `{"invoice_id":"<validated invoice UUID>"}`. Use the same key to replay the original result and GET to read current state. A second proposal for the same business invoice returns `409`. Approval and rejection accept `{"payment_version":1,"decision":"APPROVE","reason":"Reviewed supplier and invoice evidence"}`. A reviewer with multiple eligible roles can select one using `approval_for`. The gateway verifies the selected role against current assignments. Cancellation, bank change, and reconciliation accept a reason. Records use opaque account IDs and evidence references. Keep account numbers and credentials out of reasons.
+
+The seed scopes the Department Manager to the `materials` purchase category. It also provisions `payment-bank-verifier` as a separate human verifier. A reviewer who attested the current beneficiary cannot authorize that payment. After a bank change, follow vendor verification and activation, revalidate the invoice, and ask the Payment Agent to refresh scheduling. Reviewers can then act on the new version.
+
+Start a polling worker in a separate terminal with `APP_ENV=development` and the same database as the API.
+
+```bat
+.venv\Scripts\python.exe -m scripts.payment_worker
+```
+
+Use `--once` to poll on demand. The worker defaults to `SUCCESS`. On an isolated demo database, `--outcome DEFINITIVE_FAILURE` exercises terminal failure and `--outcome UNKNOWN` opens reconciliation. An authorized reviewer can check the durable simulator record after one minute. `--unknown-confirmation` selects late success, late failure, or an indefinitely unresolved timeout.
+
+### Run the payment demo
+
+Run the development API with seeded policies against an isolated local database. Use the corresponding seed tokens in the following environment variables. The demo runs the trusted worker for the payments it creates, including two competing workers. It prints each scenario outcome and waits about one minute for timeout reconciliation.
+
+| Environment variable | Seed identity |
+| --- | --- |
+| `AW_PAYMENT_TOKEN` | `payment-agent-01` |
+| `AW_INVOICE_TOKEN` | `invoice-agent-01` |
+| `AW_VENDOR_TOKEN` | `vendor-agent-01` |
+| `AW_ADMIN_TOKEN` | `company-admin` |
+| `AW_FINANCE_TOKEN` | `finance-manager` |
+| `AW_DEPT_TOKEN` | `department-manager` |
+| `AW_CFO_TOKEN` | `cfo` |
+| `AW_PAYMENT_BANK_VERIFIER_TOKEN` | `payment-bank-verifier` |
+
+```bat
+.venv\Scripts\python.exe -m scripts.demo_payments
+```
+
+See the [payment architecture, limitations, and Step 5 handoff](docs/payment-governance.md).

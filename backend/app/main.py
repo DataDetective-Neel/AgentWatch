@@ -31,7 +31,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="AgentWatch",
         version="1.0.0",
-        description="Tenant policy registry, vendor onboarding gateway, and payment approval requirements.",
+        description="Tenant policies, vendor onboarding, invoice validation, and governed simulated payments.",
         lifespan=lifespan,
     )
     app.state.settings = settings

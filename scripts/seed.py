@@ -7,8 +7,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from backend.app.core.config import Settings
 from backend.app.core.database import make_engine
-from backend.app.core.security import AGENT_SERVICE, COMPANY_ADMIN, REVIEWER_ROLE, VERIFIER_ROLE, hash_token
+from backend.app.core.security import (
+    AGENT_SERVICE, COMPANY_ADMIN, INVOICE_REVIEWER, RECEIPT_VERIFIER, REVIEWER_ROLE, VERIFIER_ROLE, hash_token,
+)
 from backend.app.models import AgentIdentity, Policy, Role, Tenant, User, UserRole
+from backend.app.models.payments import DepartmentApprovalScope
+from backend.app.schemas.invoices import InvoicePolicy
 from backend.app.schemas.policies import DraftPolicy, PaymentPolicy
 from backend.app.schemas.vendors import VendorPolicy
 from backend.app.services.policies import activate_version, create_draft, lock_tenant
@@ -70,14 +74,18 @@ def seed_apex(db: Session) -> dict[str, str]:
     return tokens
 
 
-def seed_vendor_policy(db: Session) -> None:
-    lock_tenant(db, TENANT_ID)
-    for user_id, role_name in (("finance-manager", VERIFIER_ROLE), ("department-manager", REVIEWER_ROLE)):
+def grant_roles(db: Session, assignments: tuple[tuple[str, str], ...]) -> None:
+    for user_id, role_name in assignments:
         if db.get(Role, (TENANT_ID, role_name)) is None:
             db.add(Role(tenant_id=TENANT_ID, name=role_name))
             db.flush()
         if db.get(UserRole, (TENANT_ID, user_id, role_name)) is None:
             db.add(UserRole(tenant_id=TENANT_ID, user_id=user_id, role_name=role_name))
+
+
+def seed_vendor_policy(db: Session) -> None:
+    lock_tenant(db, TENANT_ID)
+    grant_roles(db, (("finance-manager", VERIFIER_ROLE), ("department-manager", REVIEWER_ROLE)))
     if db.get(Policy, (TENANT_ID, "vendor")) is None:
         trace_id = uuid4().hex
         draft = DraftPolicy(configuration=VendorPolicy(mandatory_controls=[
@@ -85,6 +93,36 @@ def seed_vendor_policy(db: Session) -> None:
         ]))
         version = create_draft(db, TENANT_ID, "vendor", draft, "company-admin", trace_id)
         activate_version(db, TENANT_ID, "vendor", version.version, "company-admin", trace_id)
+
+
+def seed_invoice_policy(db: Session) -> None:
+    lock_tenant(db, TENANT_ID)
+    grant_roles(db, (("finance-manager", RECEIPT_VERIFIER), ("department-manager", INVOICE_REVIEWER)))
+    if db.get(Policy, (TENANT_ID, "invoice")) is None:
+        trace_id = uuid4().hex
+        draft = DraftPolicy(configuration=InvoicePolicy(
+            allowed_currencies=["INR"], require_bank_verification=True, vendor_verification_max_age_days=365,
+            max_invoice_age_days=90, two_way_categories=[], rounding_tolerance_minor=0, unit_price_variance_minor=0,
+            receipt_overdelivery_quantity="0", tax_variance_minor=0, due_date_variance_days=0, require_reviewer=False,
+        ))
+        version = create_draft(db, TENANT_ID, "invoice", draft, "company-admin", trace_id)
+        activate_version(db, TENANT_ID, "invoice", version.version, "company-admin", trace_id)
+
+
+def seed_payment_roles(db: Session) -> dict[str, str]:
+    lock_tenant(db, TENANT_ID)
+    verifier = "payment-bank-verifier"
+    tokens = {}
+    if db.get(User, (TENANT_ID, verifier)) is None:
+        token = f"aw_user_{token_urlsafe(32)}"
+        db.add(User(tenant_id=TENANT_ID, id=verifier, token_hash=hash_token(token)))
+        db.flush()
+        tokens[verifier] = token
+    grant_roles(db, ((verifier, VERIFIER_ROLE),))
+    db.execute(insert(DepartmentApprovalScope).values(
+        tenant_id=TENANT_ID, reviewer_id="department-manager", purchase_category="materials",
+    ).on_conflict_do_nothing())
+    return tokens
 
 
 def main() -> None:
@@ -100,6 +138,8 @@ def main() -> None:
         with sessions.begin() as db:
             tokens = seed_apex(db)
             seed_vendor_policy(db)
+            seed_invoice_policy(db)
+            tokens.update(seed_payment_roles(db))
     finally:
         engine.dispose()
 

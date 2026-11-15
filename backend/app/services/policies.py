@@ -9,11 +9,12 @@ from sqlalchemy.orm import Session
 from backend.app.core.security import Identity
 from backend.app.models import AgentIdentity, AuditEvent, OutboxEvent, Policy, PolicyVersion, Tenant
 from backend.app.policies.payments import amount_requirement
+from backend.app.schemas.invoices import InvoicePolicy
 from backend.app.schemas.policies import DraftPolicy, EvaluationResult, PaymentEvaluation, PaymentPolicy
 from backend.app.schemas.vendors import VendorPolicy
 
 
-POLICY_SCHEMAS = {"payment": PaymentPolicy, "vendor": VendorPolicy}
+POLICY_SCHEMAS = {"payment": PaymentPolicy, "vendor": VendorPolicy, "invoice": InvoicePolicy}
 
 
 def versions_for(tenant_id: str, policy_type: str):
@@ -30,7 +31,7 @@ def active_version(db: Session, tenant_id: str, policy_type: str) -> PolicyVersi
     )).scalar_one_or_none()
 
 
-def policy_configuration(version: PolicyVersion) -> PaymentPolicy | VendorPolicy:
+def policy_configuration(version: PolicyVersion) -> PaymentPolicy | VendorPolicy | InvoicePolicy:
     try:
         return POLICY_SCHEMAS[version.policy_type].model_validate(version.configuration)
     except (KeyError, ValidationError) as exc:

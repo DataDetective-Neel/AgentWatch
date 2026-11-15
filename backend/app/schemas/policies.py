@@ -12,6 +12,7 @@ from pydantic import (
     model_validator,
 )
 
+from backend.app.schemas.invoices import InvoicePolicy
 from backend.app.schemas.vendors import VendorPolicy
 
 MAX_MINOR = 999_999_999_999_999_999
@@ -19,7 +20,7 @@ Identifier = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9-]{0,62}
 MinorUnits = Annotated[int, Field(strict=True, gt=0, le=MAX_MINOR)]
 Control = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 ApprovalRole = Literal["DEPARTMENT_MANAGER", "FINANCE_MANAGER", "CFO"]
-PolicyType = Literal["payment", "vendor"]
+PolicyType = Literal["payment", "vendor", "invoice"]
 
 
 class PaymentPolicy(BaseModel):
@@ -43,7 +44,7 @@ class PaymentPolicy(BaseModel):
 class DraftPolicy(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    configuration: PaymentPolicy | VendorPolicy
+    configuration: PaymentPolicy | VendorPolicy | InvoicePolicy
     effective_at: AwareDatetime | None = None
 
 
@@ -87,7 +88,7 @@ class PolicyVersionRead(BaseModel):
     tenant_id: Identifier
     policy_type: PolicyType
     version: int
-    configuration: PaymentPolicy | VendorPolicy
+    configuration: PaymentPolicy | VendorPolicy | InvoicePolicy
     effective_at: datetime
     status: Literal["draft", "active", "retired"]
     created_at: datetime

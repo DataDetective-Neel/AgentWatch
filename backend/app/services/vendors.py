@@ -2,7 +2,7 @@ from datetime import datetime
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from backend.app.core.security import Identity
@@ -25,7 +25,7 @@ TRANSITIONS = {
     "PENDING_VERIFICATION": {"PENDING_REVIEW", "VERIFIED", "REJECTED"},
     "PENDING_REVIEW": {"PENDING_VERIFICATION", "VERIFIED", "REJECTED"},
     "VERIFIED": {"PENDING_VERIFICATION", "PENDING_REVIEW", "ACTIVE", "REJECTED"},
-    "ACTIVE": {"SUSPENDED"},
+    "ACTIVE": {"SUSPENDED", "PENDING_VERIFICATION"},
     "REJECTED": set(),
     "SUSPENDED": set(),
 }
@@ -53,6 +53,24 @@ def evidence_for(vendor: Vendor):
     return select(VendorEvidence).where(
         VendorEvidence.tenant_id == vendor.tenant_id, VendorEvidence.vendor_id == vendor.vendor_id,
     )
+
+
+def current_vendor_evidence(db: Session, vendor: Vendor) -> dict[str, VendorEvidence]:
+    rows = db.scalars(evidence_for(vendor).where(
+        VendorEvidence.verification_version == vendor.verification_version,
+        VendorEvidence.superseded_at.is_(None),
+    ).order_by(VendorEvidence.evidence_type))
+    return {row.evidence_type: row for row in rows}
+
+
+def trusted_bank(db: Session, evidence: VendorEvidence) -> bool:
+    return db.scalar(select(VendorBankAccount.account_ref_id).where(
+        VendorBankAccount.tenant_id == evidence.tenant_id,
+        VendorBankAccount.vendor_id == evidence.vendor_id,
+        VendorBankAccount.evidence_id == evidence.evidence_id,
+        VendorBankAccount.verification_version == evidence.verification_version,
+        VendorBankAccount.verification_status == "VERIFIED",
+    )) is not None
 
 
 def review_cases_for(tenant_id: str):
@@ -160,12 +178,7 @@ class VendorWorkflow:
         return self.screen(executed=True, reason="Profile updated. Verification is required again")
 
     def current_evidence(self) -> dict[str, VendorEvidence]:
-        vendor = self.vendor
-        rows = self.db.scalars(evidence_for(vendor).where(
-            VendorEvidence.verification_version == vendor.verification_version,
-            VendorEvidence.superseded_at.is_(None),
-        ).order_by(VendorEvidence.evidence_type))
-        return {row.evidence_type: row for row in rows}
+        return current_vendor_evidence(self.db, self.vendor)
 
     def submit(self, submission: EvidenceSubmission) -> VendorDecision:
         self.require_onboarding()
@@ -213,14 +226,28 @@ class VendorWorkflow:
         evidence.verified_at = self.now
         vendor.updated_at = self.now
         if bank_verified:
+            last_version = self.db.scalar(select(func.max(VendorBankAccount.bank_account_version)).where(
+                VendorBankAccount.tenant_id == vendor.tenant_id, VendorBankAccount.vendor_id == vendor.vendor_id,
+            ))
             self.db.add(VendorBankAccount(
                 tenant_id=vendor.tenant_id, vendor_id=vendor.vendor_id, evidence_id=evidence_id,
                 masked_account_reference=attestation.masked_account_reference, verification_status="VERIFIED",
                 verification_version=vendor.verification_version, verified_at=self.now,
+                bank_account_version=(last_version or 0) + 1,
             ))
         screened = self.screen(executed=True, reason="Evidence attestation recorded")
         screened.evidence_ids = [evidence_id]
         return screened
+
+    def begin_bank_change(self) -> VendorDecision:
+        if self.vendor.status != "ACTIVE":
+            raise HTTPException(409, "Bank changes require an active vendor")
+        previous = self.current_evidence().get("BANK")
+        if previous is not None:
+            previous.superseded_at = self.now
+        self.transition("PENDING_VERIFICATION")
+        return self.result("ALLOW", "Vendor requires a new bank attestation", executed=True,
+                           evidence_ids=[previous.evidence_id] if previous else [])
 
     def review_snapshot(self, matches: list[DuplicateMatch], evidence: dict[str, VendorEvidence]) -> str:
         return fingerprint({
@@ -299,7 +326,7 @@ class VendorWorkflow:
             row = evidence.get(kind)
             if row is not None and row.verification_status == "FAILED":
                 failed.append(control)
-            elif row is None or row.verification_status != "VERIFIED" or (kind == "BANK" and not self.trusted_bank(row)):
+            elif row is None or row.verification_status != "VERIFIED" or (kind == "BANK" and not trusted_bank(self.db, row)):
                 missing.append(control)
 
         if case is not None and case.status == "OPEN":
@@ -329,15 +356,6 @@ class VendorWorkflow:
             self.transition("ACTIVE")
         return self.result("ALLOW", "Vendor activated" if activation else "Mandatory verification passed",
                            executed=executed or bool(self.transitions), **details)
-
-    def trusted_bank(self, evidence: VendorEvidence) -> bool:
-        return self.db.scalar(select(VendorBankAccount.account_ref_id).where(
-            VendorBankAccount.tenant_id == evidence.tenant_id,
-            VendorBankAccount.vendor_id == evidence.vendor_id,
-            VendorBankAccount.evidence_id == evidence.evidence_id,
-            VendorBankAccount.verification_version == evidence.verification_version,
-            VendorBankAccount.verification_status == "VERIFIED",
-        )) is not None
 
     def active_identity_conflict(self) -> bool:
         vendor = self.vendor

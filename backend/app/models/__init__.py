@@ -118,9 +118,19 @@ class AuditEvent(Base):
         ForeignKeyConstraint(["tenant_id", "policy_version_id"], ["policy_versions.tenant_id", "policy_versions.id"]),
         UniqueConstraint("tenant_id", "id", name="uq_audit_event_tenant_id"),
         Index("ix_audit_tenant_occurred_at", "tenant_id", "occurred_at"),
+        Index("ix_audit_tenant_trace", "tenant_id", "trace_id", "occurred_at", "id"),
+        Index("ix_audit_tenant_agent_time", "tenant_id", "agent_id", "occurred_at"),
+        Index("ix_audit_tenant_actor_time", "tenant_id", "actor_id", "occurred_at"),
+        Index("ix_audit_tenant_policy_time", "tenant_id", "policy_version_id", "occurred_at"),
+        *(Index(f"ix_audit_tenant_subject_{name}", "tenant_id", text(f"(details['result']->>'{name}_id')"))
+          for name in ("vendor", "invoice", "payment", "case", "incident", "entity")),
         Index(
             "uq_audit_idempotency", "tenant_id", "agent_id", "action", "idempotency_key", unique=True,
-            postgresql_where=text("idempotency_key IS NOT NULL"),
+            postgresql_where=text("idempotency_key IS NOT NULL AND actor_id IS NULL"),
+        ),
+        Index(
+            "uq_audit_human_idempotency", "tenant_id", "actor_id", "action", "idempotency_key", unique=True,
+            postgresql_where=text("idempotency_key IS NOT NULL AND actor_id IS NOT NULL"),
         ),
     )
 
@@ -154,3 +164,6 @@ class OutboxEvent(Base):
 
 
 from backend.app.models import vendors as _vendors  # Register vendor tables for Alembic.
+from backend.app.models import invoices as _invoices
+from backend.app.models import payments as _payments
+from backend.app.models import incidents as _incidents

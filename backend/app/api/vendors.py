@@ -177,6 +177,12 @@ def suspend_vendor(vendor_id: UUID, request: ReasonRequest, gateway: VendorWrite
                        vendor_id=vendor_id, audit_note=request.reason)
 
 
+@router.post("/vendors/{vendor_id}/bank-change", responses=WRITE_ERRORS, summary="Require new beneficiary verification")
+def change_vendor_bank(vendor_id: UUID, request: ReasonRequest, gateway: VendorWrite) -> VendorDecision:
+    return gateway.run("VENDOR_BANK_CHANGE", ADMIN, lambda workflow: workflow.begin_bank_change(),
+                       vendor_id=vendor_id, audit_note=request.reason)
+
+
 @router.get("/vendor-review-cases", summary="List vendor review cases")
 def list_review_cases(
     tenant_id: Identifier, caller: Caller, db: Database,

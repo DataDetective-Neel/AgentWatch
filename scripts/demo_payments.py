@@ -1,0 +1,207 @@
+"""Create fictional procure-to-pay scenarios through the API and run the trusted local worker."""
+
+import os
+from argparse import ArgumentParser
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from time import monotonic, sleep
+from uuid import uuid4
+
+from httpx2 import Client
+from sqlalchemy.orm import sessionmaker
+
+from agents.invoice import InvoiceAgent
+from agents.payment import PaymentAgent
+from agents.vendor import VendorAgent
+from backend.app.core.config import Settings
+from backend.app.core.database import make_engine
+from backend.app.schemas.vendors import EvidenceSubmission
+from backend.app.services.payment_worker import process_payment
+from scripts.seed import TENANT_ID
+
+TOKEN_NAMES = {
+    "payment": "AW_PAYMENT_TOKEN", "invoice": "AW_INVOICE_TOKEN", "vendor": "AW_VENDOR_TOKEN",
+    "admin": "AW_ADMIN_TOKEN", "finance": "AW_FINANCE_TOKEN", "department": "AW_DEPT_TOKEN",
+    "cfo": "AW_CFO_TOKEN", "bank": "AW_PAYMENT_BANK_VERIFIER_TOKEN",
+}
+
+
+def run_demo(client: Client, base: str, sessions, tokens) -> None:
+    run = uuid4().hex[:12]
+    root = f"{base.rstrip('/')}/api/v1/tenants/{TENANT_ID}"
+    vendors = VendorAgent(client, base, TENANT_ID, tokens["vendor"])
+    invoices = InvoiceAgent(client, base, TENANT_ID, tokens["invoice"])
+    payments = PaymentAgent(client, base, TENANT_ID, tokens["payment"])
+    now = datetime.now(UTC)
+
+    def post(path, actor, body=None, *, expected=200):
+        reply = client.post(root + path, headers={
+            "Authorization": f"Bearer {tokens[actor]}", "Idempotency-Key": uuid4().hex,
+        }, json=body)
+        if reply.status_code != expected:
+            raise RuntimeError(f"{path} returned {reply.status_code}: {reply.text}")
+        return reply.json()
+
+    def expect(label, actual, expected):
+        if actual != expected:
+            raise RuntimeError(f"{label}: expected {expected}, got {actual}")
+        print(f"{label} | {actual}", flush=True)
+
+    def attest(vendor_id, label, kind):
+        evidence = vendors.submit(vendor_id, EvidenceSubmission(
+            evidence_type=kind, storage_reference=f"evidence_{run}_{label}_{kind.lower()}",
+        ))
+        attestation = {"status": "VERIFIED"}
+        if kind == "BANK":
+            attestation["masked_account_reference"] = f"bank_{uuid4().hex}"
+        post(f"/vendors/{vendor_id}/evidence/{evidence.evidence_ids[0]}/verification", "bank", attestation)
+
+    def create_vendor(label, name, address, *, verified):
+        name = f"{name} {run}"
+        proposal = vendors.propose({
+            "legal_name": name, "registration_number": f"PAY-{label}-{run}", "address": f"{address} {run}",
+        }, request_id=f"{run}-supplier-{label}")
+        if verified:
+            for kind in ("IDENTITY", "REGISTRATION", "BANK"):
+                attest(proposal.vendor_id, label, kind)
+            activation = vendors.request(proposal.vendor_id, attempt="activation", request_id=f"{run}-activate-{label}")
+            expect(f"Supplier {label}", activation.vendor_status, "ACTIVE")
+        return proposal.vendor_id, name
+
+    active = create_vendor("active", "Sundial Forgings", "41 Chakan Industrial Park, Pune", verified=True)
+    unverified = create_vendor("unverified", "Whetstone Motors", "63 Shipyard Road, Kochi", verified=False)
+
+    def create_invoice(label, amount, *, vendor=active, terms=0, receipt=True):
+        vendor_id, supplier_name = vendor
+        po = post("/purchase-orders", "admin", {
+            "vendor_id": str(vendor_id), "po_number": f"PO-{run}-{label}", "category": "materials", "currency": "INR",
+            "payment_terms_days": terms, "issued_at": (now - timedelta(days=2)).isoformat(),
+            "authorized_amount_minor": amount, "lines": [{
+                "line_number": 1, "item_description": "Industrial tooling", "quantity_ordered": "1",
+                "unit_price_minor": amount, "tax_amount_minor": 0, "line_total_minor": amount,
+            }],
+        }, expected=201)
+        if receipt:
+            gr = post("/goods-receipts", "admin", {
+                "po_id": po["po_id"], "receipt_number": f"GR-{run}-{label}",
+                "received_at": (now - timedelta(days=1)).isoformat(), "evidence_ref": f"receipt_{run}_{label}",
+                "lines": [{"po_line_id": po["lines"][0]["po_line_id"], "quantity_received": "1", "quantity_accepted": "1"}],
+            }, expected=201)
+            post(f"/goods-receipts/{gr['receipt_id']}/verification", "finance")
+        row = invoices.submit({
+            "vendor_id": str(vendor_id), "supplier_name": supplier_name, "po_number": po["po_number"],
+            "invoice_number": f"INV-{run}-{label}", "invoice_date": now.date().isoformat(),
+            "due_date": (now.date() + timedelta(days=terms)).isoformat(), "currency": "INR",
+            "subtotal_minor": amount, "tax_minor": 0, "total_amount_minor": amount,
+            "lines": [{
+                "po_line_number": 1, "description": "Industrial tooling", "quantity": "1",
+                "unit_price_minor": amount, "tax_minor": 0, "line_total_minor": amount,
+            }],
+        }, request_id=f"{run}-{label}-submit")
+        validation = invoices.validate(row.invoice_id, request_id=f"{run}-{label}-validate")
+        return row.invoice_id, validation.invoice_status
+
+    def propose(label, amount, *, terms=0):
+        invoice_id, status = create_invoice(label, amount, terms=terms)
+        expect(f"{label} invoice", status, "VALIDATED")
+        return invoice_id, payments.propose(invoice_id, request_id=f"{run}-{label}-pay")
+
+    def review(payment, actor, *, expected=200):
+        return post(f"/payments/{payment.payment_id}/approval", actor, {
+            "payment_version": payment.payment_version, "decision": "APPROVE", "reason": "Reviewed fictional evidence",
+        }, expected=expected)
+
+    def job(payment, outcome="SUCCESS"):
+        return process_payment(sessions, TENANT_ID, payment.payment_id, outcome)
+
+    _, timed_out = propose("timeout", 3_000_000)
+    expect("Timeout scheduled", payments.schedule(timed_out.payment_id).status, "SCHEDULED")
+    expect("Unknown execution", job(timed_out, "UNKNOWN").status, "RECONCILIATION_REQUIRED")
+    reconciliation = f"/payments/{timed_out.payment_id}/reconciliation"
+    reason = {"reason": "Check the simulator's settlement record"}
+    expect("Unresolved observation", post(reconciliation, "finance", reason)["status"], "RECONCILIATION_REQUIRED")
+
+    invoice_id, automatic = propose("automatic", 3_000_000)
+    expect("INR 30,000", automatic.status, "APPROVED")
+    expect("Same proposal key", payments.propose(invoice_id, request_id=f"{run}-automatic-pay").payment_id,
+           automatic.payment_id)
+    expect("Duplicate with a new key", payments.propose(invoice_id, request_id=f"{run}-duplicate").decision, "REJECT")
+    expect("Automatic scheduling", payments.schedule(automatic.payment_id).status, "SCHEDULED")
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda _: job(automatic), range(2)))
+    execution = payments.execution(automatic.payment_id)
+    expect("Concurrent workers", (execution.status, execution.attempt.attempt_number), ("PAID", 1))
+
+    _, department = propose("department", 10_000_000)
+    expect("INR 1,00,000 before review", payments.schedule(department.payment_id).missing_roles, ["DEPARTMENT_MANAGER"])
+    expect("Unqualified reviewer", review(department, "admin", expected=403)["decision"], "REJECT")
+    expect("Agent self-approval", review(department, "payment", expected=403)["decision"], "REJECT")
+    expect("Scoped Department Manager", review(department, "department")["status"], "APPROVED")
+
+    invoice_id, finance = propose("finance", 85_000_000)
+    expect("INR 8,50,000 before review", payments.schedule(finance.payment_id).missing_roles, ["FINANCE_MANAGER"])
+    expect("Finance Manager", review(finance, "finance")["status"], "APPROVED")
+    expect("Finance payment scheduled", payments.schedule(finance.payment_id).status, "SCHEDULED")
+
+    _, two = propose("joint", 250_000_000)
+    expect("INR 25,00,000 requires two roles", two.missing_roles, ["FINANCE_MANAGER", "CFO"])
+    expect("Finance alone", review(two, "finance")["status"], "PENDING_APPROVAL")
+    expect("Independent CFO decision", review(two, "cfo")["status"], "APPROVED")
+
+    for label, vendor, receipt in (("unverified vendor", unverified, True), ("invalid invoice", active, False)):
+        scenario = label.replace(" ", "-")
+        blocked_invoice, status = create_invoice(scenario, 3_000_000, vendor=vendor, receipt=receipt)
+        expect(label + " invoice", status, "HOLD")
+        expect(label + " payment", payments.propose(blocked_invoice, request_id=f"{run}-{scenario}").decision, "REJECT")
+
+    post(f"/vendors/{active[0]}/bank-change", "admin", {"reason": "Supplier provided new bank evidence"})
+    attest(active[0], "rotated", "BANK")
+    expect("Supplier reactivated", vendors.request(active[0], attempt="activation",
+                                                    request_id=f"{run}-reactivate").vendor_status, "ACTIVE")
+    job(finance)
+    expect("Changed beneficiary after scheduling", payments.status(finance.payment_id).status, "HOLD")
+    result = invoices.validate(invoice_id, request_id=f"{run}-finance-revalidate")
+    expect("Invoice revalidated", result.invoice_status, "VALIDATED")
+    expect("Changed beneficiary requires a fresh decision", payments.schedule(finance.payment_id).status,
+           "PENDING_APPROVAL")
+
+    _, future = propose("future", 3_000_000, terms=30)
+    expect("Future payment scheduled", payments.schedule(future.payment_id).status, "SCHEDULED")
+    job(future)
+    expect("Future payment stays queued", payments.execution(future.payment_id).status, "SCHEDULED")
+
+    url = root.replace(TENANT_ID, "another-tenant") + f"/payments/{future.payment_id}"
+    expect("Cross-tenant request", client.get(url, headers=payments.headers).status_code, 403)
+
+    print("Waiting for the simulator's one-minute confirmation", flush=True)
+    deadline = monotonic() + 65
+    while monotonic() < deadline:
+        result = post(reconciliation, "finance", reason)
+        if result["status"] == "PAID":
+            expect("Reconciliation settled the original operation", result["operation_key"], str(timed_out.payment_id))
+            return
+        sleep(5)
+    raise RuntimeError("Reconciliation did not confirm settlement")
+
+
+def main() -> None:
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("--url", default="http://127.0.0.1:8000")
+    args = parser.parse_args()
+    settings = Settings()
+    tokens = {actor: os.environ.get(name) for actor, name in TOKEN_NAMES.items()}
+    missing = [TOKEN_NAMES[actor] for actor, token in tokens.items() if not token]
+    if missing:
+        parser.error("Set development credentials: " + ", ".join(missing))
+    if settings.app_env != "development":
+        parser.error("Set APP_ENV=development to run the simulator.")
+    engine = make_engine(settings.database_url)
+    try:
+        with Client(timeout=30) as client:
+            run_demo(client, args.url, sessionmaker(engine), tokens)
+    finally:
+        engine.dispose()
+
+
+if __name__ == "__main__":
+    main()
