@@ -114,7 +114,9 @@ class AuditEvent(Base):
             ["tenant_id", "agent_id"], ["agent_identities.tenant_id", "agent_identities.id"],
             name="fk_audit_agent",
         ),
-        CheckConstraint("actor_id IS NOT NULL OR agent_id IS NOT NULL", name="ck_audit_identity"),
+        CheckConstraint("(system_actor IS NULL AND (actor_id IS NOT NULL OR agent_id IS NOT NULL)) OR "
+                        "(system_actor IS NOT NULL AND system_actor = 'risk-engine' AND actor_id IS NULL AND agent_id IS NULL)",
+                        name="ck_audit_identity"),
         ForeignKeyConstraint(["tenant_id", "policy_version_id"], ["policy_versions.tenant_id", "policy_versions.id"]),
         UniqueConstraint("tenant_id", "id", name="uq_audit_event_tenant_id"),
         Index("ix_audit_tenant_occurred_at", "tenant_id", "occurred_at"),
@@ -138,6 +140,7 @@ class AuditEvent(Base):
     tenant_id: Mapped[str] = mapped_column(String(63))
     actor_id: Mapped[str | None] = mapped_column(String(63))
     agent_id: Mapped[str | None] = mapped_column(String(63))
+    system_actor: Mapped[str | None] = mapped_column(String(32))
     action: Mapped[str] = mapped_column(String(40))
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     policy_version_id: Mapped[UUID | None]
@@ -167,3 +170,4 @@ from backend.app.models import vendors as _vendors  # Register vendor tables for
 from backend.app.models import invoices as _invoices
 from backend.app.models import payments as _payments
 from backend.app.models import incidents as _incidents
+from backend.app.models import analytics as _analytics
