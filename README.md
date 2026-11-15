@@ -446,3 +446,28 @@ cd ..
 The browser test starts a real API and generates its own demo records and human credentials in an isolated PostgreSQL schema. It checks the admin investigation workflow, a real Finance Manager approval, the audit trace, authorization failures, and a second tenant. Playwright writes screenshots to `frontend/test-results`. See the [Step 6 handoff](docs/governance-console.md) for API boundaries, security assumptions, and known limitations.
 
 Screenshots from the running demo are available for the [overview](docs/screenshots/overview.png), [tablet overview](docs/screenshots/overview-tablet.png), [vendor review](docs/screenshots/vendor-review.png), [invoice investigation](docs/screenshots/invoice-investigation.png), [payment approval](docs/screenshots/payment-approval.png), [incident investigation](docs/screenshots/incident-investigation.png), and [audit trace](docs/screenshots/recorded-trace.png).
+
+## Cross-agent risk intelligence
+
+Upgrade PostgreSQL to Alembic head and start the analytics worker in a separate terminal. The default mode is local PostgreSQL. Sign in with a company admin, auditor, Finance Manager, or CFO token and open **Risk Intelligence**.
+
+```powershell
+.venv\Scripts\python.exe -m alembic -c backend/alembic.ini upgrade head
+.venv\Scripts\python.exe -m scripts.analytics_worker
+```
+
+Use `--once` to process a batch on demand. To see a reproducible month of historical rule evidence, seed the separate synthetic tenant and sign in with the token printed when it is first created.
+
+```powershell
+.venv\Scripts\python.exe -m scripts.demo_analytics --seed 6 --start-date 2026-10-16
+```
+
+For Snowflake delivery, apply the first three scripts in the `snowflake` directory in order. Provision the service user’s role-restricted token and network policy in Snowflake. Set the `SNOWFLAKE_*` fields from `.env.example` in your local environment and verify the service with a read-only check.
+
+```powershell
+.venv\Scripts\python.exe -m scripts.analytics_worker --check-snowflake
+```
+
+Set `ANALYTICS_MODE=snowflake` in the shared environment for the API and worker once the check succeeds, then start the worker with the same command as in local mode. Local processing continues during warehouse failures and delivery retries with backoff.
+
+See the [data flow, rule thresholds, operations, and Step 7 handoff](docs/risk-intelligence.md) and the [risk finding captured from the local browser test](docs/screenshots/risk-finding.png).

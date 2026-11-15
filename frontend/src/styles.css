@@ -322,3 +322,8 @@ summary::-webkit-details-marker { display: none; }
   .login-cover > div:last-child { display: none; }
   .login-side { align-items: start; padding-top: 45px; }
 }
+.risk-total { font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.risk-charts { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 1.25rem; }
+.risk-event { min-width: 0; }
+.risk-event .inline-actions { flex-wrap: wrap; }
+@media (max-width: 950px) { .risk-charts { grid-template-columns: minmax(0, 1fr); } }

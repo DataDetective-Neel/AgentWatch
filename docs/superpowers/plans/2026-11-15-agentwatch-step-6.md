@@ -10,13 +10,14 @@
 
 ## Implementation slices
 
-- [ ] Establish the Step 5 baseline and push it to `codex/agentwatch-step-6`.
-- [ ] Add `CanonicalEvent` and `normalize_event` and persist the PostgreSQL projection in revision `0006`. Test legacy outbox replay, strict tenant joins, and removal of sensitive payload fields.
-- [ ] Add durable per-target claims in revision `0007`. Exercise concurrent workers, retry and lease expiry, quarantine, replay, and Snowflake outage recovery. Confirm the local watermark and Snowflake acknowledgement advance independently.
-- [ ] Add the Snowflake SQL API sink and setup SQL. Test the confirmed-acceptance path and remote errors with a test transport. The live environment needs a Snowflake network policy for `AGENTWATCH_SERVICE`.
-- [ ] Run R1–R6 from `detect_findings` over event-time windows, including late arrivals. Store findings with deterministic IDs and record incident linkage and system-authored audit events in the same transaction.
-- [ ] Add tenant-authorized risk list, detail, summary and pipeline metrics. Integrate the Risk Intelligence register and evidence timeline in the governance console.
-- [ ] Add a reproducible synthetic event replay, documented configuration, a data-flow diagram, and the Step 7 handoff. Run Alembic verification, the complete test suites, and a browser flow against PostgreSQL.
+- [x] Establish the Step 5 baseline and push it to `codex/agentwatch-step-6`.
+- [x] Add `CanonicalEvent` and `normalize_event` and persist the PostgreSQL projection in revision `0006`. Test legacy outbox replay, strict tenant joins, and removal of sensitive payload fields.
+- [x] Add durable per-target claims in revision `0007`. Exercise concurrent workers, retry and lease expiry, quarantine, replay, and Snowflake outage recovery. Confirm the local watermark and Snowflake acknowledgement advance independently.
+- [x] Add the Snowflake SQL API sink and setup SQL. Test the confirmed-acceptance path and remote errors with a test transport.
+- [x] Run R1–R6 from `detect_findings` over event-time windows, including late arrivals. Store findings with deterministic IDs and record incident linkage and system-authored audit events in the same transaction.
+- [x] Add tenant-authorized risk list, detail, summary and pipeline metrics. Integrate the Risk Intelligence register and evidence timeline in the governance console.
+- [x] Add a reproducible synthetic event replay, documented configuration, a data-flow diagram, and the Step 7 handoff. Run Alembic verification, the complete test suites, and a browser flow against PostgreSQL.
+- [ ] Verify live Snowflake delivery after a network policy is applied to `AGENTWATCH_SERVICE`. The read-only check returned `401`, Snowflake code `390432`.
 
 ## Review cases
 

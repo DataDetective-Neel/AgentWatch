@@ -51,6 +51,41 @@ async function signIn(path = '/') {
 
 afterEach(() => vi.unstubAllGlobals())
 
+it('hides cross-agent risk from department-only roles', async () => {
+  const fetcher = serve('DEPARTMENT_MANAGER')
+  await signIn('/risk')
+  expect(await screen.findByText('Your role does not have access to risk findings.')).toBeVisible()
+  expect(screen.queryByRole('link', { name: 'Risk Intelligence' })).not.toBeInTheDocument()
+  expect(fetcher.mock.calls.some(([path]) => path.includes('/risk/'))).toBe(false)
+})
+
+it('opens a risk finding and its recorded evidence links', async () => {
+  const finding = {
+    finding_id: eventId, rule_id: 'R1', rule_name: 'Bank change followed by payment', rule_version: 1,
+    severity: 'HIGH', risk_score: 82, score_components: { base: 60, recency: 22 }, status: 'OPEN', incident_id: incidentId,
+    assigned_reviewer_id: null, explanation: 'A payment proposal followed a recorded bank change.',
+    reviewer_guidance: 'Check the beneficiary attestation.', detected_at: timestamp, event_timestamp: timestamp,
+    vendor_id: null, invoice_id: invoiceId, payment_id: null, contributing_event_ids: [eventId],
+    contributing_agents: ['vendor', 'payment'], financial_exposure_minor: 85_000_000, currency: 'INR',
+  }
+  serve('AUDITOR', (url) => {
+    if (url.pathname.endsWith('/risk/summary')) return Response.json({ open_findings: 1, high_severity_findings: 1,
+      affected_vendors: 0, related_invoices: 1, related_payments: 0, by_rule: [], trend: [] })
+    if (url.pathname.endsWith('/risk/findings')) return Response.json({ items: [finding], total: 1, limit: 25, offset: 0 })
+    if (url.pathname.endsWith('/risk/pipeline')) return Response.json({ mode: 'local', snowflake_status: 'NOT_CONFIGURED' })
+    return Response.json({ ...finding, events: [{ event_id: eventId, event_type: 'PAYMENT_PROPOSED', event_timestamp: timestamp,
+      trace_id: traceId, decision: 'REQUIRES_REVIEW', outcome: 'PENDING_APPROVAL', agent_kind: 'payment', actor_id: 'payment-agent-01',
+      executed: true, policy_version_id: null, evidence_refs: [],
+    }] })
+  })
+  const { user } = await signIn('/risk')
+  await user.click(await screen.findByRole('link', { name: 'Bank change followed by payment' }))
+  expect(await screen.findByText('Check the beneficiary attestation.')).toBeVisible()
+  expect(screen.getByRole('link', { name: 'Open linked incident' })).toHaveAttribute('href', `/incidents/${incidentId}`)
+  expect(screen.getByRole('link', { name: 'Payment Proposed' })).toHaveAttribute('href', `/audit/events/${eventId}`)
+  expect(screen.getByRole('link', { name: 'View trace' })).toHaveAttribute('href', `/audit/traces/${traceId}`)
+})
+
 it('loads company totals and navigation and removes tenant state on sign out', async () => {
   const fetcher = serve('COMPANY_ADMIN')
   const { user, client } = await signIn()

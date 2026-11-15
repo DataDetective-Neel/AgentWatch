@@ -15,7 +15,7 @@ import uvicorn
 from alembic import command
 from alembic.config import Config
 from httpx2 import Client
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import sessionmaker
 
@@ -24,8 +24,10 @@ from backend.app.core.database import make_engine
 from backend.app.core.security import hash_token
 from backend.app.main import create_app
 from backend.app.models import Role, Tenant, User, UserRole
+from backend.app.models.analytics import RiskFinding
+from backend.app.services.analytics_delivery import poll_analytics
 from scripts.demo_payments import run_demo
-from scripts.seed import seed_apex, seed_invoice_policy, seed_payment_roles, seed_vendor_policy
+from scripts.seed import TENANT_ID, seed_apex, seed_invoice_policy, seed_payment_roles, seed_vendor_policy
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -69,6 +71,16 @@ def browser_test(test_url: str) -> int:
                         "vendor": tokens["vendor-agent-01"], "invoice": tokens["invoice-agent-01"],
                         "payment": tokens["payment-agent-01"], "bank": tokens["payment-bank-verifier"],
                     }, console=True)
+                if not poll_analytics(sessions) or not poll_analytics(sessions):
+                    raise RuntimeError("Local analytics worker could not process browser fixtures")
+                with sessions() as db:
+                    finding = db.scalar(select(RiskFinding).where(
+                        RiskFinding.tenant_id == TENANT_ID, RiskFinding.rule_id == "R1",
+                        RiskFinding.payment_id == data["finance_payment_id"],
+                    ))
+                    if finding is None:
+                        raise RuntimeError("Expected bank-change finding for the browser demo")
+                    data["risk_finding_id"] = str(finding.finding_id)
                 npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
                 if npm is None:
                     raise RuntimeError("npm must be installed for the browser tests")

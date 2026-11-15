@@ -141,3 +141,16 @@ test('overview stays navigable at tablet width', async ({ page }, testInfo) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(900)
   await capture(page, 'overview-tablet', testInfo.outputDir)
 })
+
+test('risk intelligence links a worker-generated finding to recorded evidence and its incident', async ({ page }, testInfo) => {
+  await signIn(page, environment('AW_E2E_ADMIN'))
+  await sidebarLink(page, 'Risk Intelligence').click()
+  await page.getByLabel('Detection rule').selectOption('R1')
+  await page.locator(`a[href="/risk/${fixture.risk_finding_id}"]`).click()
+  await expect(page.getByRole('heading', { name: 'Contributing events' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Vendor Bank Changed', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Payment Proposed', exact: true })).toBeVisible()
+  await capture(page, 'risk-finding', testInfo.outputDir)
+  await page.getByRole('link', { name: 'Open linked incident' }).click()
+  await expect(page.getByRole('heading', { name: 'Investigation record' })).toBeVisible()
+})

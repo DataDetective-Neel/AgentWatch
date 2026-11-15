@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Activity, ArrowRight, Bell, Building2, ChevronRight, ClipboardCheck, CreditCard, FileSearch, FileText, Flag, LayoutDashboard, LogOut, Menu, Moon, Search, Settings as SettingsIcon, ShieldCheck, Sun, X } from 'lucide-react'
+import { Activity, ArrowRight, Bell, Building2, ChevronRight, ClipboardCheck, CreditCard, FileSearch, FileText, Flag, LayoutDashboard, LogOut, Menu, Moon, Radar, Search, Settings as SettingsIcon, ShieldCheck, Sun, X } from 'lucide-react'
 import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { hasRole, incidentRoles, invoiceRoles, overviewTotalsPath, paymentRoles, reviewRoles, useSession, useTenantQuery, vendorRoles } from './api'
 import { AuditEventDetail, AuditExplorer, AuditTimeline, AuditTrace } from './audit'
@@ -8,6 +8,8 @@ import { IncidentDetail, Incidents } from './incidents'
 import { ApprovalDetail, Approvals, InvoiceDetail, Invoices, PaymentDetail, Payments, Policies, VendorDetail, Vendors } from './workflows'
 
 const Overview = lazy(() => import('./overview').then(({ Overview }) => ({ default: Overview })))
+const RiskIntelligence = lazy(() => import('./risk').then(({ RiskIntelligence }) => ({ default: RiskIntelligence })))
+const RiskDetail = lazy(() => import('./risk').then(({ RiskDetail }) => ({ default: RiskDetail })))
 
 const navigation = [
   { label: 'Overview', path: '/', icon: LayoutDashboard },
@@ -16,6 +18,7 @@ const navigation = [
   { label: 'Invoices', path: '/invoices', icon: FileText, roles: invoiceRoles },
   { label: 'Payments', path: '/payments', icon: CreditCard, roles: paymentRoles },
   { label: 'Incidents', path: '/incidents', icon: Flag, roles: incidentRoles, governance: true },
+  { label: 'Risk Intelligence', path: '/risk', icon: Radar, roles: incidentRoles, governance: true },
   { label: 'Human Approvals', path: '/approvals', icon: ClipboardCheck, roles: reviewRoles, governance: true },
   { label: 'Audit Explorer', path: '/audit', icon: FileSearch, governance: true },
   { label: 'Policies', path: '/policies', icon: ShieldCheck, governance: true },
@@ -46,6 +49,8 @@ export function App() {
     <Route path="audit/timeline/:kind/:id" element={<AuditTimeline />} />
     <Route path="incidents" element={<Incidents />} />
     <Route path="incidents/:id" element={<IncidentDetail />} />
+    <Route path="risk" element={<Suspense fallback={<PageState loading />}><RiskIntelligence /></Suspense>} />
+    <Route path="risk/:id" element={<Suspense fallback={<PageState loading />}><RiskDetail /></Suspense>} />
     <Route path="vendors" element={<Vendors />} />
     <Route path="vendors/:id" element={<VendorDetail />} />
     <Route path="invoices" element={<Invoices />} />
@@ -182,6 +187,7 @@ function breadcrumbDetail(path: string) {
   if (path.startsWith('/audit/')) return ({ events: 'Event', traces: 'Trace', timeline: 'Timeline' })[group] ?? 'Detail'
   if (path.startsWith('/approvals/')) return 'Review case'
   if (path.startsWith('/incidents/')) return 'Investigation'
+  if (path.startsWith('/risk/')) return 'Finding'
   return 'Detail'
 }
 
