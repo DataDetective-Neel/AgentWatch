@@ -112,8 +112,7 @@ def filtered_audit(tenant_id: str, caller: Identity, filters: AuditFilters):
         if value is not None:
             query = query.where(column == value)
     if filters.actor is not None:
-        actor = AuditEvent.actor_id == filters.actor
-        query = query.where(or_(actor, AuditEvent.system_actor == filters.actor) if filters.actor == "risk-engine" else actor)
+        query = query.where(or_(AuditEvent.actor_id == filters.actor, AuditEvent.system_actor == filters.actor))
     if filters.entity_id is not None:
         query = query.where(or_(*(result_value(key) == str(filters.entity_id) for key in (
             "vendor_id", "invoice_id", "payment_id", "case_id", "incident_id", "entity_id", "po_id", "receipt_id",

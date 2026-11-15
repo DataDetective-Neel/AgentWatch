@@ -24,7 +24,7 @@ logger = getLogger(__name__)
 class Identity:
     tenant_id: str
     id: str
-    kind: Literal["human", "agent"]
+    kind: Literal["human", "agent", "system"]
     roles: frozenset[str]
     agent_kind: str | None = None
 

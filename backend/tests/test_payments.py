@@ -200,6 +200,29 @@ def test_concurrent_jobs_have_one_durable_operation(payments):
         assert db.scalar(text("SELECT count(*) FROM simulated_payment_operations")) == 1
 
 
+def test_worker_audit_distinguishes_executor_from_proposing_agent(payments):
+    from backend.app.services.analytics_delivery import poll_analytics
+
+    api = payments[0]
+    payment = propose_payment(api, prepare(payments))
+    schedule(api, payment)
+    assert poll(api)
+    assert poll_analytics(api[2])
+    events = call(api, "GET", f"{ROOT}/audit/events?action=PAYMENT_SIMULATE&actor=payment-worker", actor=ADMIN)
+    assert len(events["items"]) == 1
+    event = events["items"][0]
+    assert event["actor_id"] == "payment-worker" and event["agent_id"] == AGENT
+    with api[2]() as db:
+        outbox, projection = db.execute(text("""
+            SELECT o.payload, p.payload FROM outbox_events o
+            JOIN analytics_events p ON p.tenant_id = o.tenant_id AND p.event_id = o.event_id
+            WHERE o.event_id = :id
+        """), {"id": event["id"]}).one()
+    assert outbox["system_actor"] == "payment-worker"
+    assert projection["actor_type"] == "SYSTEM" and projection["actor_id"] == "payment-worker"
+    assert projection["agent_id"] == AGENT
+
+
 def test_concurrent_proposals_cannot_reserve_the_same_invoice(payments):
     api = payments[0]
     invoice_id = prepare(payments)
@@ -251,7 +274,8 @@ def test_new_policy_requires_fresh_human_approval(payments):
 def test_pre_execution_revalidates_after_claim_commit(payments):
     from backend.app.core.security import Identity
     from backend.app.services.gateway import Gateway, Operation
-    from backend.app.services.payments import PAYMENT_AGENT, run_payment_action
+    from backend.app.services.payment_worker import PAYMENT_WORKER
+    from backend.app.services.payments import run_payment_action
 
     api = payments[0]
     payment = propose_payment(api, prepare(payments, 10_000_000))
@@ -259,9 +283,9 @@ def test_pre_execution_revalidates_after_claim_commit(payments):
     schedule(api, payment)
     tenant = "apex-manufacturing"
     with api[2]() as db:
-        caller = Identity(tenant, AGENT, "agent", frozenset(), "payment")
+        caller = Identity(tenant, "payment-worker", "system", frozenset())
         _, claim = run_payment_action(
-            Gateway(db, caller, tenant, uuid4().hex), Operation("payment", "PAYMENT_CLAIM", PAYMENT_AGENT),
+            Gateway(db, caller, tenant, uuid4().hex), Operation("payment", "PAYMENT_CLAIM", PAYMENT_WORKER),
             lambda workflow: workflow.claim(), payment_id=UUID(payment["payment_id"]),
         )
     assert claim.status == "EXECUTING"

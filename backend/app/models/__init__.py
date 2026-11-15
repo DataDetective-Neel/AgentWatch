@@ -115,7 +115,10 @@ class AuditEvent(Base):
             name="fk_audit_agent",
         ),
         CheckConstraint("(system_actor IS NULL AND (actor_id IS NOT NULL OR agent_id IS NOT NULL)) OR "
-                        "(system_actor IS NOT NULL AND system_actor = 'risk-engine' AND actor_id IS NULL AND agent_id IS NULL)",
+                        "(system_actor IS NOT NULL AND actor_id IS NULL AND "
+                        "((system_actor = 'risk-engine' AND agent_id IS NULL) OR "
+                        "(system_actor = 'payment-worker' AND agent_id IS NOT NULL "
+                        "AND action IN ('PAYMENT_CLAIM', 'PAYMENT_SIMULATE'))))",
                         name="ck_audit_identity"),
         ForeignKeyConstraint(["tenant_id", "policy_version_id"], ["policy_versions.tenant_id", "policy_versions.id"]),
         UniqueConstraint("tenant_id", "id", name="uq_audit_event_tenant_id"),
