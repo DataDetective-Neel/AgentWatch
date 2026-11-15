@@ -10,6 +10,7 @@ from backend.app.api.invoices import router as invoice_router
 from backend.app.api.incidents import router as incident_router
 from backend.app.api.payments import router as payment_router
 from backend.app.api.reviews import router as review_router
+from backend.app.api.risk import router as risk_router
 from backend.app.api.vendor_registry import router as vendor_registry_router
 from backend.app.api.vendors import router as vendor_router
 from backend.app.core.database import Database
@@ -145,4 +146,5 @@ tenant_router.include_router(incident_router)
 tenant_router.include_router(review_router)
 tenant_router.include_router(vendor_registry_router)
 tenant_router.include_router(dashboard_router)
+tenant_router.include_router(risk_router)
 router.include_router(tenant_router)
