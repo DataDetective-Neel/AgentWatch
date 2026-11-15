@@ -171,3 +171,4 @@ from backend.app.models import invoices as _invoices
 from backend.app.models import payments as _payments
 from backend.app.models import incidents as _incidents
 from backend.app.models import analytics as _analytics
+from backend.app.models import analytics_delivery as _analytics_delivery

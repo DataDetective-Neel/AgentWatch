@@ -106,11 +106,14 @@ def audit_query(tenant_id: str, caller: Identity, filters: DashboardFilters):
 
 def filtered_audit(tenant_id: str, caller: Identity, filters: AuditFilters):
     query = audit_query(tenant_id, caller, filters)
-    for name, column in (("actor", AuditEvent.actor_id), ("action", AuditEvent.action), ("decision", AuditEvent.outcome),
+    for name, column in (("action", AuditEvent.action), ("decision", AuditEvent.outcome),
                          ("policy_version_id", AuditEvent.policy_version_id), ("trace_id", AuditEvent.trace_id)):
         value = getattr(filters, name)
         if value is not None:
             query = query.where(column == value)
+    if filters.actor is not None:
+        actor = AuditEvent.actor_id == filters.actor
+        query = query.where(or_(actor, AuditEvent.system_actor == filters.actor) if filters.actor == "risk-engine" else actor)
     if filters.entity_id is not None:
         query = query.where(or_(*(result_value(key) == str(filters.entity_id) for key in (
             "vendor_id", "invoice_id", "payment_id", "case_id", "incident_id", "entity_id", "po_id", "receipt_id",
@@ -139,11 +142,11 @@ def audit_read(row, caller: Identity) -> AuditRead:
     if "http_status" in metadata:
         details["http_status"] = metadata["http_status"]
     if entity_type == "incident":
-        details.update({key: result[key] for key in ("entity_type", "entity_id", "source_event_id", "assigned_reviewer_id")
+        details.update({key: result[key] for key in ("entity_type", "entity_id", "source_event_id", "assigned_reviewer_id", "finding_id")
                         if result.get(key)})
     can_read_evidence = bool(caller.roles & TENANT_READ_ROLES) or entity_type == "vendor"
     return AuditRead(
-        id=event.id, occurred_at=event.occurred_at.astimezone(UTC), actor_id=event.actor_id,
+        id=event.id, occurred_at=event.occurred_at.astimezone(UTC), actor_id=event.actor_id or event.system_actor,
         agent_id=event.agent_id, agent_kind=agent_kind, action=event.action, decision=event.outcome,
         tenant_id=event.tenant_id, policy_version_id=event.policy_version_id, policy_version=version,
         trace_id=event.trace_id, executed=result.get("executed"),
