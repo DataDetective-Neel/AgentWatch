@@ -22,9 +22,12 @@ GRANT SELECT ON VIEW AGENTWATCH_DB.ANALYTICS.EVENT_ACTIVITY_DAILY TO ROLE AGENTW
 GRANT SELECT ON VIEW AGENTWATCH_DB.ANALYTICS.RISK_ACTIVITY_DAILY TO ROLE AGENTWATCH_ANALYST_ROLE;
 
 -- Provision one active account role per tenant and grant it only to approved users.
--- As SECURITYADMIN, create the tenant role and grant it AGENTWATCH_ANALYST_ROLE.
+-- As SECURITYADMIN:
+-- CREATE ROLE IF NOT EXISTS AGENTWATCH_ANALYST_TENANT_EXAMPLE;
+-- GRANT ROLE AGENTWATCH_ANALYST_ROLE TO ROLE AGENTWATCH_ANALYST_TENANT_EXAMPLE;
 -- As the mapping table owner, insert the uppercase tenant role and exact tenant ID:
 -- INSERT INTO AGENTWATCH_DB.ANALYTICS.ANALYST_TENANT_ACCESS (role_name, tenant_id)
 -- VALUES ('AGENTWATCH_ANALYST_TENANT_EXAMPLE', 'tenant-example');
 -- Readers select that tenant role as their primary role and bind tenant_id on queries.
+-- SELECT * FROM AGENTWATCH_DB.ANALYTICS.RISK_FINDINGS WHERE tenant_id = ?;
 -- Keep the raw table and mapping table private to their owners and the raw ingest grants above.

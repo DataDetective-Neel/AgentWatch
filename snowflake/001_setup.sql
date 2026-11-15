@@ -11,7 +11,7 @@ CREATE DATABASE IF NOT EXISTS AGENTWATCH_DB;
 CREATE SCHEMA IF NOT EXISTS AGENTWATCH_DB.ANALYTICS;
 USE SCHEMA AGENTWATCH_DB.ANALYTICS;
 
--- PostgreSQL coordinates writers. The raw table remains append-only for the ingest role.
+-- shortcut: deduplication relies on the coordinated writer, use an enforced key before adding writers that bypass it.
 CREATE TABLE IF NOT EXISTS RAW_AGENT_EVENTS (
     tenant_id VARCHAR(63) NOT NULL,
     event_id VARCHAR(36) NOT NULL,

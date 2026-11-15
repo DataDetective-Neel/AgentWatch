@@ -150,6 +150,19 @@ def test_timeout_reports_an_unknown_outcome(settings, record, monkeypatch):
     assert exc.value.outcome_unknown
 
 
+def test_poll_returns_the_statement_failure(settings, record):
+    def fail_after_submission(request):
+        if request.method == "POST":
+            return httpx2.Response(202, json={"statementHandle": HANDLE})
+        return httpx2.Response(422, json={"code": "000904", "message": FAKE_TOKEN})
+
+    sink = SnowflakeSink(settings.snowflake_config(), transport=httpx2.MockTransport(fail_after_submission))
+    with pytest.raises(SnowflakeDeliveryError) as exc:
+        sink.deliver([record])
+    assert str(exc.value) == "SNOWFLAKE_HTTP_422_000904"
+    assert exc.value.outcome_unknown is False
+
+
 def test_transport_failure_exposes_no_request_details(settings, record):
     def disconnected(request):
         raise httpx2.ReadTimeout(FAKE_TOKEN, request=request)
