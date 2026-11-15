@@ -47,9 +47,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_: Request, exc: RequestValidationError) -> JSONResponse:
-        # Omit submitted values and parser messages that may contain request content.
-        detail = [{"loc": error["loc"], "msg": "Invalid request field", "type": error["type"]}
-                  for error in exc.errors()]
+        # An unrecognized field name is request content too.
+        detail = [{
+            "loc": error["loc"][:-1] if error["type"] == "extra_forbidden" else error["loc"],
+            "msg": "Invalid request field", "type": error["type"],
+        } for error in exc.errors()]
         return JSONResponse({"detail": detail}, status_code=422)
 
     @app.exception_handler(SQLAlchemyError)
