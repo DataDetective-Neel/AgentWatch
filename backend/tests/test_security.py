@@ -1,6 +1,8 @@
 import logging
 
 import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 
 from conftest import auth
 from test_api import EVALUATE, PAYMENT, TENANT
@@ -29,3 +31,18 @@ def test_validation_does_not_echo_an_unrecognized_field_name(api):
         {"loc": ["body"], "msg": "Invalid request field", "type": "extra_forbidden"},
     ]
     assert "private-" not in response.text
+
+
+@pytest.mark.parametrize("statement", [
+    "UPDATE audit_events SET outcome = 'REJECT'",
+    "DELETE FROM audit_events",
+    "TRUNCATE audit_events CASCADE",
+])
+def test_sql_cannot_rewrite_audit_history_through_ordinary_dml(api, statement):
+    _, _, sessions = api
+    with pytest.raises(DBAPIError, match="AgentWatch audit history is append-only"):
+        with sessions.begin() as db:
+            db.execute(text(statement))
+    with sessions() as db:
+        assert db.scalar(text("SELECT count(*) FROM audit_events WHERE outcome = 'SUCCEEDED'")) == 2
+        assert db.scalar(text("SELECT count(*) FROM outbox_events")) == 2
