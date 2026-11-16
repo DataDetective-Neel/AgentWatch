@@ -17,7 +17,7 @@
 - [x] Run R1–R6 from `detect_findings` over event-time windows, including late arrivals. Store findings with deterministic IDs and record incident linkage and system-authored audit events in the same transaction.
 - [x] Add tenant-authorized risk list, detail, summary and pipeline metrics. Integrate the Risk Intelligence register and evidence timeline in the governance console.
 - [x] Add a reproducible synthetic event replay, documented configuration, a data-flow diagram, and the Step 7 handoff. Run Alembic verification, the complete test suites, and a browser flow against PostgreSQL.
-- [ ] Verify live Snowflake delivery after a network policy is applied to `AGENTWATCH_SERVICE`. The read-only check returned `401`, Snowflake code `390432`.
+- [x] Verify live Snowflake delivery as `AGENTWATCH_SERVICE`. The read-only check passed. A synthetic event and its replay produced one raw row with the expected payload hash.
 
 ## Review cases
 
