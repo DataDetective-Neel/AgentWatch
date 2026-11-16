@@ -54,9 +54,13 @@ Set `ANALYTICS_RISK_R1_WINDOW` through `ANALYTICS_RISK_R6_WINDOW` to ISO 8601 du
 
 Run warehouse quality and retention review against one explicit tenant using `004_data_quality.sql` and `005_retention_review.sql`. The retention review defaults to a 365-day cutoff and is read-only. Cleanup follows an operator-approved schedule. The raw table’s one-day Time Travel setting supports recovery.
 
+## Live Snowflake verification
+
+The read-only worker check passed as `AGENTWATCH_SERVICE` with `AGENTWATCH_INGEST_ROLE`. The Snowflake sink accepted a synthetic event and an identical replay. A follow-up query found exactly one row with the expected payload hash in `RAW_AGENT_EVENTS`.
+
 ## Known limitations and Step 7 handoff
 
-- Warehouse setup and the live acceptance test require an approved Snowflake network policy and the configured service identity. The Snowflake sink’s local tests use the SQL API response contract. [Snowflake programmatic access token requirements](https://docs.snowflake.com/en/user-guide/programmatic-access-tokens)
+- Reporting views and continuous delivery remain unverified in the live account. The Snowflake sink’s local tests use the SQL API response contract. [Snowflake programmatic access token requirements](https://docs.snowflake.com/en/user-guide/programmatic-access-tokens)
 - The synthetic tenant demonstrates rule behavior using 30 days of reproducible events. Fictional procurement IDs there are for correlation only. The authenticated payment demo produces records with navigable vendor, invoice and payment pages. The findings are investigation priorities. Detection performance on production records remains unmeasured.
 - Tenant windows are reevaluated from retained events instead of keeping distributed streaming state. Measure those queries before considering incremental window storage or tuning Snowflake clustering.
 - For Step 7, use the canonical event ID and deterministic finding ID as integration keys. Build alert routing and acknowledgements on the existing outbox. Keep operational permissions and payment authorization independent of any new detection or analytics consumers.
