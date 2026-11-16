@@ -1,13 +1,18 @@
 from uuid import UUID
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import event, text
+from sqlalchemy.exc import DBAPIError
 
 from backend.app.main import create_app
 from backend.app.services import payments as workflow
+from backend.app.services.analytics_delivery import delivery_metrics, poll_analytics
 from backend.app.services.payment_worker import process_payment
 from conftest import auth, race
+from scripts.seed import TENANT_ID
 from test_invoices import procurement  # noqa: F401
 from test_payments import AGENT, FINANCE, PAYMENTS, payment_status, payments, poll, prepare, propose_payment, schedule  # noqa: F401
 
@@ -91,7 +96,7 @@ def test_worker_crash_after_simulator_write_resumes_original_claim(payments, mon
     with monkeypatch.context() as patch:
         patch.setattr(workflow, "simulate_payment", interrupted)
         with pytest.raises(SystemExit, match="worker interrupted before commit"):
-            process_payment(sessions, "apex-manufacturing", UUID(payment["payment_id"]))
+            process_payment(sessions, TENANT_ID, UUID(payment["payment_id"]))
     assert payment_status(api, payment) == "EXECUTING"
     with sessions() as db:
         operation_key = db.scalar(text("SELECT operation_key FROM payment_attempts WHERE status = 'CLAIMED'"))
@@ -104,3 +109,58 @@ def test_worker_crash_after_simulator_write_resumes_original_claim(payments, mon
     with sessions() as db:
         assert db.scalars(text("SELECT operation_key FROM simulated_payment_operations")).all() == [operation_key]
         assert db.scalar(text("SELECT count(*) FROM outbox_events WHERE event_type = 'PAYMENT_SIMULATE'")) == 1
+
+
+def test_warehouse_outage_leaves_authorization_and_audit_intact(payments):
+    api = payments[0]
+    payment = propose_payment(api, prepare(payments, 85_000_000))
+
+    class OfflineWarehouse:
+        def deliver(self, records):
+            assert records
+            raise ConnectionError("injected warehouse outage")
+
+    assert not poll_analytics(api[2], OfflineWarehouse())
+    blocked = schedule(api, payment)
+    assert blocked["missing_roles"] == ["FINANCE_MANAGER"]
+    assert poll(api) and payment_status(api, payment) == "PENDING_APPROVAL"
+    with api[2]() as db:
+        metrics = delivery_metrics(db, TENANT_ID, "snowflake")
+        assert metrics["snowflake_status"] == "failing" and metrics["pending_outbox"] > 0
+        assert db.scalar(text("SELECT count(*) FROM simulated_payment_operations")) == 0
+        assert db.scalar(text("""
+            SELECT count(*) FROM audit_events a JOIN outbox_events o ON o.event_id = a.id
+            WHERE a.trace_id = :trace AND a.outcome = 'REQUIRES_REVIEW' AND o.published_at IS NULL
+        """), {"trace": blocked["trace_id"]}) == 1
+
+
+def test_audit_migration_preserves_history_and_guards_lossy_downgrade(payments):
+    api = payments[0]
+    settings = api[0].app.state.settings
+    config = Config("backend/alembic.ini")
+    config.attributes["database_url"] = settings.database_url
+    sessions = api[2]
+    command.downgrade(config, "0007")
+    source = text("""
+        SELECT a.id, a.trace_id, a.details, o.payload FROM audit_events a
+        JOIN outbox_events o ON o.event_id = a.id ORDER BY a.id
+    """)
+    with sessions() as db:
+        existing = db.execute(source).all()
+        assert existing
+    command.upgrade(config, "head")
+    command.check(config)
+    with sessions() as db:
+        assert db.execute(source).all() == existing
+
+    payment = propose_payment(api, prepare(payments))
+    schedule(api, payment)
+    assert poll(api)
+    with pytest.raises(DBAPIError, match="Cannot downgrade while payment worker audit events exist"):
+        command.downgrade(config, "0007")
+    with sessions() as db:
+        assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0009"
+        assert db.scalar(text("""
+            SELECT count(*) FROM audit_events
+            WHERE system_actor = 'payment-worker' AND action = 'PAYMENT_SIMULATE'
+        """)) == 1
