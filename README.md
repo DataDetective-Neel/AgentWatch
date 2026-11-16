@@ -266,7 +266,7 @@ The script seeds fictional supplier data over the authenticated API and prints e
 - Every draft creation and activation, including the seed, commits the policy change, its audit event and its outbox row in one transaction. Activation events identify the new version and include the superseded version ID in the outbox payload. The outbox stores event metadata for future delivery.
 - Development authentication uses randomly generated static bearer tokens and is enabled by `APP_ENV=development`. It is off by default. Local tokens have no built-in expiration, rotation or identity-provider integration. Keep the server on loopback and keep tokens out of logs and shared files. Human privileges come from server-side role assignments. The agent identity table cannot receive human role assignments.
 - The vendor gateway uses the same tenant lock as policy activation. Duplicate screening and activation run under that lock, including evidence reads, review checks, and idempotent replay. This serializes writes within a tenant. Duplicate screening scans the tenant's candidate records and is designed for small catalogs.
-- Vendor audit rows record human and agent IDs, the policy version when available, decision, execution indicator, reason, evidence IDs, and trace ID. Agent-initiated events identify the actor in `agent_id`. Outbox rows carry matching event metadata. Authentication and request validation errors raised before the gateway use the shared HTTP error handling. Outbox delivery is future work.
+- Vendor audit rows record human and agent IDs, the policy version when available, decision, execution indicator, reason, evidence IDs, and trace ID. Agent-initiated events identify the actor in `agent_id`. Outbox rows carry matching event metadata and feed the analytics worker after commit. Authentication and request validation errors raised before the gateway use the shared HTTP error handling.
 - Step 2 trusts attestations from authenticated verifiers. They check documents and bank mappings outside AgentWatch. References must be immutable IDs issued by the evidence store, and bank tokens must be stable, opaque IDs from a trusted source. The demo supplies fictional references. AgentWatch stores reference and attestation metadata. Operators must keep document contents, account numbers, and credentials out of evidence IDs and free-text reason fields.
 - Development static tokens and a trusted database connection are the security boundary for this implementation. Privileged database operators can change stored records. Verification and review depend on current data, and role provisioning and evidence retention are operator responsibilities.
 
@@ -420,16 +420,16 @@ Open [AgentWatch Console](http://127.0.0.1:5173). The Vite proxy sends `/api` re
 
 ### Run the dashboard demonstration
 
-Set the payment demo credentials listed above and run the following command against an isolated development database. It uses the same authenticated intake, review, scheduling, and simulator workflows as the payment demo and prints the IDs you can look up in the console.
+Start the local API against a freshly seeded, isolated development database. Set the payment demo credentials listed above, then run the command below. The console scenario uses the admin, vendor, invoice, payment, finance and bank verifier credentials. It confirms the ₹8,50,000 payment stays pending until Finance Manager approval, then schedules it, runs the trusted simulator, and verifies the stored settlement. It processes analytics locally or through Snowflake when `ANALYTICS_MODE=snowflake` and the writer is configured. It prints the trace, finding and entity IDs for the console.
 
 ```powershell
 .venv\Scripts\python.exe -m scripts.demo_payments --console
 ```
 
 - Sign in as `company-admin` to inspect the overview, the potential duplicate vendor case, and the held invoice awaiting verified receipts. Use `department-manager` to inspect the protected vendor and invoice evidence and make eligible review decisions.
-- Sign in as `finance-manager`, open **Human Approvals**, and approve the pending ₹8,50,000 payment after reviewing its invoice and beneficiary binding. The payment moves to `APPROVED`. Execution has its own state and audit events.
+- Sign in as `finance-manager` and open **Human Approvals** to review and approve the separate pending ₹8,50,000 payment. Inspect its invoice and beneficiary binding before approving.
 - Inspect the separate changed-beneficiary payment in `HOLD`, the unknown execution in `RECONCILIATION_REQUIRED`, and the linked incident. `company-admin` and `auditor` can assign and update incident investigations.
-- Open the settled payment’s transaction timeline to follow the recorded vendor, invoice, approval, scheduling, and simulated execution events. Use **Audit Explorer** to search the execution trace ID printed by the demo.
+- Search **Audit Explorer** for the settled execution trace and open **Risk Intelligence** to inspect the reported R1 finding and its contributing events. The transaction timeline links vendor, invoice, human approval, scheduling, and simulated execution. The execution record shows `payment-worker` as the actor and `payment-agent-01` as the proposing agent.
 
 ### Verify Step 5
 
@@ -471,3 +471,34 @@ For Snowflake delivery, apply the first three scripts in the `snowflake` directo
 Set `ANALYTICS_MODE=snowflake` in the shared environment for the API and worker once the check succeeds, then start the worker with the same command as in local mode. Local processing continues during warehouse failures and delivery retries with backoff.
 
 See the [data flow, rule thresholds, operations, and Step 7 handoff](docs/risk-intelligence.md) and the [risk finding captured from the local browser test](docs/screenshots/risk-finding.png).
+
+## Step 7 security and reliability
+
+Upgrade to Alembic head before restarting the payment worker. Revisions `0008` and `0009` preserve existing audit data, attribute new claims and simulations to the worker, and reject ordinary SQL rewrites of audit history. Review the migration and recovery guide before rollback. Database owners and superusers retain administrative control over audit records.
+
+Run the backend suite against an authorized local PostgreSQL test database. The failure-injection test terminates a database connection created for the current test. The default run includes unit, PostgreSQL integration, security and reliability tests. Browser and performance checks run separately.
+
+```powershell
+# Backend unit and PostgreSQL regression
+.venv\Scripts\python.exe -m pytest -q
+
+# Standalone unit and isolated security and reliability slices
+.venv\Scripts\python.exe -m pytest -q backend/tests/test_policy_engine.py backend/tests/test_risk_rules.py backend/tests/test_analytics_snowflake.py
+.venv\Scripts\python.exe -m pytest -q -m security
+.venv\Scripts\python.exe -m pytest -q -m reliability
+.venv\Scripts\python.exe -m pytest -q -m "not security and not reliability" --ignore=backend/tests/test_policy_engine.py --ignore=backend/tests/test_risk_rules.py --ignore=backend/tests/test_analytics_snowflake.py
+
+# Chromium end to end and the optional synthetic benchmark
+.venv\Scripts\python.exe -m scripts.test_console
+.venv\Scripts\python.exe -m pytest -q -s backend/tests/benchmark_step7.py
+```
+
+Run `npm test`, `npm run build`, and `npm audit` from `frontend` to check the frontend. The browser run provisions a disposable schema, launches the local API, and shows the same settlement and risk workflow as the dashboard demonstration.
+
+Run backend suites that exercise the Snowflake writer serially when they share a PostgreSQL database. The writer advisory lock is shared by every schema in that database.
+
+- [Repository baseline](docs/step-7-baseline.md)
+- [STRIDE threat model](docs/step-7-threat-model.md)
+- [Architecture, migration and recovery guide](docs/step-7-architecture.md)
+- [Security assessment, readiness matrix and regression evidence](docs/step-7-security.md)
+- [Measured local performance](docs/step-7-benchmarks.md)
