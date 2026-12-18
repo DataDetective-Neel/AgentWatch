@@ -56,7 +56,9 @@ Run warehouse quality and retention review against one explicit tenant using `00
 
 ## Live Snowflake verification
 
-The read-only worker check passed as `AGENTWATCH_SERVICE` with `AGENTWATCH_INGEST_ROLE`. The Snowflake sink accepted a synthetic event and an identical replay. A follow-up query found exactly one row with the expected payload hash in `RAW_AGENT_EVENTS`.
+**17 December 2026 recheck:** the configured read-only worker check failed with `SNOWFLAKE_HTTP_401_390422`. Current access is blocked. This response does not establish whether the earlier `390432` network-policy blocker is fixed. No live event delivery was performed. Follow the [current recovery steps](completion-review.md#current-external-blockers-and-exact-follow-up).
+
+The earlier November handoff recorded a read-only check as `AGENTWATCH_SERVICE` with `AGENTWATCH_INGEST_ROLE`, synthetic acceptance and replay, and exactly one row with the expected hash in `RAW_AGENT_EVENTS`. Historical evidence does not establish current access or continuous delivery.
 
 ## Known limitations and Step 7 handoff
 

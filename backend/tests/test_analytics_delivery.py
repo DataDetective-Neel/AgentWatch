@@ -78,12 +78,14 @@ def test_warehouse_outage_preserves_queue_and_local_progress(sessions, caplog):
         assert db.get(AnalyticsEventRecord, (TENANT, second)) is not None
         assert db.get(OutboxEvent, first).published_at is None
         assert db.get(OutboxEvent, second).published_at is not None
+        assert delivery_metrics(db, TENANT, "snowflake")["snowflake_status"] == "failing"
         ready_again(db, "snowflake")
 
     assert poll_analytics(sessions, warehouse)
     with sessions() as db:
         assert db.get(OutboxEvent, first).published_at is not None
         assert delivery_metrics(db, TENANT, "snowflake")["retries"] == 1
+        assert delivery_metrics(db, TENANT, "snowflake")["snowflake_status"] == "available"
     assert set(warehouse.records) == {(TENANT, first), (TENANT, second)}
     assert "secret connection details" not in caplog.text
 
@@ -198,7 +200,7 @@ def test_local_worker_uses_no_financial_tenant_row_lock(sessions):
 
 def test_exhausted_delivery_stays_dead_until_targeted_requeue(sessions):
     from backend.app.models.analytics_delivery import AnalyticsDelivery
-    from backend.app.services.analytics_delivery import MAX_ATTEMPTS, poll_analytics, requeue_delivery
+    from backend.app.services.analytics_delivery import MAX_ATTEMPTS, delivery_metrics, poll_analytics, requeue_delivery
 
     class Down:
         def deliver(self, records):
@@ -215,13 +217,17 @@ def test_exhausted_delivery_stays_dead_until_targeted_requeue(sessions):
     assert poll_analytics(sessions, warehouse)
     assert not warehouse.records
     with sessions.begin() as db:
+        later = enqueue(db)
+    assert poll_analytics(sessions, warehouse)
+    with sessions.begin() as db:
         delivery = db.get(AnalyticsDelivery, (event_id, "snowflake"))
         assert delivery.attempts == delivery.failures == MAX_ATTEMPTS
         assert db.get(OutboxEvent, event_id).published_at is None
+        assert delivery_metrics(db, TENANT, "snowflake")["snowflake_status"] == "failing"
         assert requeue_delivery(db, TENANT, event_id, "snowflake")
 
     assert poll_analytics(sessions, warehouse)
-    assert list(warehouse.records) == [(TENANT, event_id)]
+    assert set(warehouse.records) == {(TENANT, event_id), (TENANT, later)}
 
 
 def test_existing_projection_is_counted_once_and_remains_eligible_for_snowflake(sessions):

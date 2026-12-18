@@ -235,11 +235,17 @@ def delivery_metrics(db: Session, tenant_id: str, mode: Target) -> dict:
     )).where(OutboxEvent.tenant_id == tenant_id)).one()
     snowflake_status = "disabled"
     if mode == "snowflake":
+        # A successful newer batch must not hide an older quarantined or
+        # retrying event. Availability describes the whole tenant pipeline.
+        unresolved = db.scalar(select(AnalyticsDelivery.event_id).where(
+            AnalyticsDelivery.tenant_id == tenant_id, AnalyticsDelivery.target == "snowflake",
+            AnalyticsDelivery.status != "accepted", AnalyticsDelivery.last_error.is_not(None),
+        ).limit(1))
         latest = db.execute(select(AnalyticsDelivery.last_error).where(
             AnalyticsDelivery.tenant_id == tenant_id, AnalyticsDelivery.target == "snowflake",
             AnalyticsDelivery.last_result_at.is_not(None),
         ).order_by(AnalyticsDelivery.last_result_at.desc(), AnalyticsDelivery.event_id).limit(1)).one_or_none()
-        snowflake_status = "unverified" if latest is None else "failing" if latest.last_error else "available"
+        snowflake_status = "failing" if unresolved is not None else "unverified" if latest is None else "available"
     return {
         "mode": mode,
         "pending_outbox": head.pending,
