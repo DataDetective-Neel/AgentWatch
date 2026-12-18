@@ -114,7 +114,12 @@ class AuditEvent(Base):
             ["tenant_id", "agent_id"], ["agent_identities.tenant_id", "agent_identities.id"],
             name="fk_audit_agent",
         ),
-        CheckConstraint("actor_id IS NOT NULL OR agent_id IS NOT NULL", name="ck_audit_identity"),
+        CheckConstraint("(system_actor IS NULL AND (actor_id IS NOT NULL OR agent_id IS NOT NULL)) OR "
+                        "(system_actor IS NOT NULL AND actor_id IS NULL AND "
+                        "((system_actor = 'risk-engine' AND agent_id IS NULL) OR "
+                        "(system_actor = 'payment-worker' AND agent_id IS NOT NULL "
+                        "AND action IN ('PAYMENT_CLAIM', 'PAYMENT_SIMULATE'))))",
+                        name="ck_audit_identity"),
         ForeignKeyConstraint(["tenant_id", "policy_version_id"], ["policy_versions.tenant_id", "policy_versions.id"]),
         UniqueConstraint("tenant_id", "id", name="uq_audit_event_tenant_id"),
         Index("ix_audit_tenant_occurred_at", "tenant_id", "occurred_at"),
@@ -123,7 +128,7 @@ class AuditEvent(Base):
         Index("ix_audit_tenant_actor_time", "tenant_id", "actor_id", "occurred_at"),
         Index("ix_audit_tenant_policy_time", "tenant_id", "policy_version_id", "occurred_at"),
         *(Index(f"ix_audit_tenant_subject_{name}", "tenant_id", text(f"(details['result']->>'{name}_id')"))
-          for name in ("vendor", "invoice", "payment", "case", "incident", "entity")),
+          for name in ("vendor", "invoice", "payment", "case", "incident", "entity", "po", "receipt")),
         Index(
             "uq_audit_idempotency", "tenant_id", "agent_id", "action", "idempotency_key", unique=True,
             postgresql_where=text("idempotency_key IS NOT NULL AND actor_id IS NULL"),
@@ -138,6 +143,7 @@ class AuditEvent(Base):
     tenant_id: Mapped[str] = mapped_column(String(63))
     actor_id: Mapped[str | None] = mapped_column(String(63))
     agent_id: Mapped[str | None] = mapped_column(String(63))
+    system_actor: Mapped[str | None] = mapped_column(String(32))
     action: Mapped[str] = mapped_column(String(40))
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     policy_version_id: Mapped[UUID | None]
@@ -167,3 +173,5 @@ from backend.app.models import vendors as _vendors  # Register vendor tables for
 from backend.app.models import invoices as _invoices
 from backend.app.models import payments as _payments
 from backend.app.models import incidents as _incidents
+from backend.app.models import analytics as _analytics
+from backend.app.models import analytics_delivery as _analytics_delivery

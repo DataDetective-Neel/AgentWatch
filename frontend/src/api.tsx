@@ -23,6 +23,10 @@ export const hasRole = (session: Session | null, ...roles: string[]) =>
 
 export const incidentRoles = ['COMPANY_ADMIN', 'AUDITOR', 'FINANCE_MANAGER', 'CFO']
 export const reviewRoles = ['VENDOR_REVIEWER', 'INVOICE_REVIEWER', 'DEPARTMENT_MANAGER', 'FINANCE_MANAGER', 'CFO', 'COMPANY_ADMIN', 'AUDITOR']
+export const vendorRoles = [...incidentRoles, 'VENDOR_REVIEWER', 'VENDOR_VERIFIER']
+export const invoiceRoles = [...incidentRoles, 'INVOICE_REVIEWER', 'RECEIPT_VERIFIER']
+export const paymentRoles = [...incidentRoles, 'DEPARTMENT_MANAGER']
+export const overviewTotalsPath = '/dashboard/summary'
 
 function searchParams(params: Params = {}) {
   const search = new URLSearchParams()
@@ -98,7 +102,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const signedIn = current.current
     if (!signedIn) throw new ApiError(401, null, null)
     const sessionSignal = signedIn.controller.signal
-    const signal = init.signal ? AbortSignal.any([init.signal, sessionSignal]) : sessionSignal
+    const signal = init.signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([init.signal, sessionSignal]) : sessionSignal
     try {
       return await request(`/tenants/${encodeURIComponent(signedIn.session.tenant_id)}${path}`, signedIn.token, { ...init, signal })
     } catch (error) {

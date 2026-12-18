@@ -110,7 +110,7 @@ export function AuditExplorer({ activity = false }: { activity?: boolean }) {
     <form className="panel audit-filter" onSubmit={apply}>
       <div className="filter-grid">
         <SelectFilter label="Agent" value={agent} options={[['', 'All agents'], ...agentOptions, ...(agent && !agentOptions.some(([id]) => id === agent) ? [[agent, agent]] : [])]} onChange={(value) => update('agent', value)} />
-        <SelectFilter label="Decision" value={form.decision ?? ''} options={[['', 'All decisions'], ['ALLOW', 'Allow'], ['HOLD', 'Hold'], ['REJECT', 'Reject'], ['REQUIRES_REVIEW', 'Requires review'], ['REQUIRES_APPROVAL', 'Requires approval'], ['NO_AMOUNT_APPROVAL_REQUIRED', 'No amount approval required']]} onChange={(value) => update('decision', value)} />
+        <SelectFilter label="Decision" value={form.decision ?? ''} options={[['', 'All decisions'], ['ALLOW', 'Allow'], ['HOLD', 'Hold'], ['REJECT', 'Reject'], ['REQUIRES_REVIEW', 'Requires review'], ...(!activity ? [['SUCCEEDED', 'Succeeded']] : [])]} onChange={(value) => update('decision', value)} />
         <DateFilters from={form.from ?? ''} to={form.to ?? ''} update={update} />
         {filterNames.map((field) => <label key={field} className="filter-field">{labels[field]}<input placeholder={field === 'action' ? 'e.g. PAYMENT_APPROVAL' : `Search by ${labels[field].toLowerCase()}`} value={form[field] ?? ''} onChange={(event) => update(field, event.target.value)} /></label>)}
       </div>
@@ -131,7 +131,7 @@ function EventTable({ events, activity }: { events: AuditEvent[]; activity: bool
   </tr></thead><tbody>{events.map((event) => <tr key={event.id}>
     <td><Link className="table-primary" to={`/audit/${activity ? `traces/${encodeURIComponent(event.trace_id)}` : `events/${event.id}`}`}>{humanize(event.action)}</Link><span className="table-sub mono" title={event.id}>{shortId(event.id)}</span></td>
     <td><time dateTime={event.occurred_at}>{formatDate(event.occurred_at)}</time></td>
-    <td>{activity ? event.agent_id ?? '—' : event.actor_id ?? event.agent_id ?? '—'}<span className="table-sub">{activity ? event.tenant_id : event.actor_id && event.agent_id}</span></td>
+    <td>{activity ? (event.agent_id ?? (event.agent_kind ? `${humanize(event.agent_kind)} Agent` : '—')) : event.actor_id ?? event.agent_id ?? '—'}<span className="table-sub">{activity ? event.tenant_id : event.actor_id && event.agent_id}</span></td>
     <td><Badge value={event.decision} /></td>
     <td>{activity ? <Badge value={event.status} /> : event.evidence_ids.length ? <span title={event.evidence_ids.join(', ')}>{shortId(event.evidence_ids[0])}{event.evidence_ids.length > 1 && ` +${event.evidence_ids.length - 1}`}</span> : '—'}</td>
     <td><EntityLink kind={event.entity_type} id={event.entity_id} /><span className="table-sub">{event.entity_type && humanize(event.entity_type)}</span></td>
@@ -159,17 +159,16 @@ export function AuditEventDetail() {
 
 function EventDetail({ event, allowIncident, compact }: { event: AuditEvent; allowIncident?: boolean; compact?: boolean }) {
   const { session } = useSession()
-  const canOpen = allowIncident && hasRole(session, 'COMPANY_ADMIN', 'AUDITOR') && event.entity_type !== 'incident'
+  const canOpen = allowIncident && hasRole(session, 'COMPANY_ADMIN', 'AUDITOR') && !['INCIDENT_OPEN', 'INCIDENT_UPDATE'].includes(event.action)
   const timeline = event.entity_id && ['vendor', 'invoice', 'payment'].includes(event.entity_type ?? '')
     ? `/audit/timeline/${event.entity_type}/${encodeURIComponent(event.entity_id)}` : null
-  const finalStatus = (event.details.result as { execution_disposition?: string; execution_status?: string } | undefined)
-  const execution = finalStatus?.execution_status ?? finalStatus?.execution_disposition
+  const execution = typeof event.details.observed_executor_status === 'string' ? event.details.observed_executor_status : null
   return <section className={compact ? 'trace-card' : 'panel event-detail'}>
     <div className="panel-heading"><div><h2>{humanize(event.action)}</h2><p><time dateTime={event.occurred_at}>{formatDate(event.occurred_at)} IST</time></p></div><Badge value={event.decision} /></div>
     <div className="event-body stack">
       <div className="stages">
         <div><span>Proposed action</span><strong>{humanize(event.action)}</strong></div>
-        <div><span>Policy decision</span><Badge value={event.decision} /></div>
+        <div><span>{event.decision === 'SUCCEEDED' ? 'Recorded decision' : 'Policy decision'}</span><Badge value={event.decision} /></div>
         <div><span>State transition</span><strong>{event.transitions.length ? event.transitions.map((value) => humanize(value)).join(' → ') : 'None recorded'}</strong></div>
         <div><span>Execution outcome</span><strong>{execution ? humanize(execution) : event.executed === null ? 'Unrecorded' : event.executed ? 'Operation committed' : 'Operation did not execute'}</strong></div>
       </div>

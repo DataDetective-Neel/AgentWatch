@@ -1,4 +1,5 @@
 from argparse import ArgumentParser
+from pathlib import Path
 from secrets import token_urlsafe
 from uuid import uuid4
 
@@ -16,6 +17,7 @@ from backend.app.schemas.invoices import InvoicePolicy
 from backend.app.schemas.policies import DraftPolicy, PaymentPolicy
 from backend.app.schemas.vendors import VendorPolicy
 from backend.app.services.policies import activate_version, create_draft, lock_tenant
+from scripts.private_tokens import write_new_tokens
 
 TENANT_ID = "apex-manufacturing"
 HUMANS = {
@@ -127,12 +129,15 @@ def seed_payment_roles(db: Session) -> dict[str, str]:
 
 def main() -> None:
     parser = ArgumentParser(description="Seed Apex Manufacturing in a local development database.")
-    parser.parse_args()
+    parser.add_argument("--token-file", type=Path, default=Path(".env.tokens.json"),
+                        help="New private JSON credential file; existing files are never overwritten.")
+    args = parser.parse_args()
     settings = Settings()
     if settings.app_env != "development":
         parser.error("Set APP_ENV=development to seed local development credentials.")
 
     engine = make_engine(settings.database_url)
+    written = False
     try:
         sessions = sessionmaker(engine)
         with sessions.begin() as db:
@@ -140,14 +145,21 @@ def main() -> None:
             seed_vendor_policy(db)
             seed_invoice_policy(db)
             tokens.update(seed_payment_roles(db))
+            if tokens:
+                # Issue credentials only to a local file, never terminal or CI logs.
+                # File creation failure rolls back identity provisioning as well.
+                write_new_tokens(args.token_file, tokens)
+                written = True
+    except BaseException:
+        if written:
+            args.token_file.unlink(missing_ok=True)
+        raise
     finally:
         engine.dispose()
 
     print("Apex Manufacturing development data is ready.")
     if tokens:
-        print("Save these development bearer tokens now. Only hashes are stored.")
-        for identity, token in tokens.items():
-            print(f"{identity}: {token}")
+        print("New development credentials saved to the requested private token file. Only hashes are stored in PostgreSQL.")
 
 
 if __name__ == "__main__":

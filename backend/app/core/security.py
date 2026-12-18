@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from hashlib import sha256
+from logging import getLogger
 from typing import Annotated, Literal
 
 from fastapi import Depends, HTTPException, Request
@@ -16,13 +17,14 @@ REVIEWER_ROLE = "VENDOR_REVIEWER"
 INVOICE_REVIEWER = "INVOICE_REVIEWER"
 RECEIPT_VERIFIER = "RECEIPT_VERIFIER"
 bearer = HTTPBearer(auto_error=False, description="Local development bearer token")
+logger = getLogger(__name__)
 
 
 @dataclass(frozen=True)
 class Identity:
     tenant_id: str
     id: str
-    kind: Literal["human", "agent"]
+    kind: Literal["human", "agent", "system"]
     roles: frozenset[str]
     agent_kind: str | None = None
 
@@ -39,19 +41,23 @@ def hash_token(token: str) -> str:
     return sha256(token.encode("utf-8")).hexdigest()
 
 
+def authentication_failed(request: Request) -> HTTPException:
+    logger.warning("event=authentication_failed trace_id=%s", request.state.trace_id)
+    return HTTPException(401, "Valid bearer token required", headers={"WWW-Authenticate": "Bearer"})
+
+
 def authenticate(
     request: Request,
     db: Database,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
 ) -> Identity:
-    denied = HTTPException(401, "Valid bearer token required", headers={"WWW-Authenticate": "Bearer"})
     # shortcut: static local bearer tokens, replace with enterprise identity before deployment.
     if request.app.state.settings.app_env != "development" or credentials is None:
-        raise denied
+        raise authentication_failed(request)
 
     token = credentials.credentials
     if len(token) > 128:
-        raise denied
+        raise authentication_failed(request)
     digest = hash_token(token)
     if token.startswith("aw_agent_"):
         agent = db.scalar(select(AgentIdentity).where(AgentIdentity.token_hash == digest))
@@ -64,7 +70,7 @@ def authenticate(
                 UserRole.tenant_id == user.tenant_id, UserRole.user_id == user.id
             ))
             return Identity(user.tenant_id, user.id, "human", frozenset(roles))
-    raise denied
+    raise authentication_failed(request)
 
 
 Caller = Annotated[Identity, Depends(authenticate)]

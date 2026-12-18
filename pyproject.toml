@@ -1,3 +1,8 @@
 [tool.pytest.ini_options]
 testpaths = ["backend/tests"]
 pythonpath = ["."]
+markers = [
+    "security: adversarial PostgreSQL integration tests",
+    "reliability: interruption and synchronized concurrency tests",
+    "recovery: opt-in Docker PostgreSQL backup and restoration drill",
+]

@@ -27,10 +27,13 @@ class Permission:
     agent_kind: str | None = None
     human_role: str | None = None
     human_roles: frozenset[str] = frozenset()
+    system_actor: str | None = None
 
     def allows(self, caller: Identity) -> bool:
         if caller.kind == "agent":
             return self.agent_kind is not None and caller.agent_kind == self.agent_kind
+        if caller.kind == "system":
+            return caller.id == self.system_actor
         return self.human_role in caller.roles or bool(self.human_roles & caller.roles)
 
 
@@ -128,8 +131,9 @@ class Gateway:
                 if getattr(result, name) is None:
                     setattr(result, name, value)
         actor_id = caller.id if caller.kind == "human" else None
+        system_actor = caller.id if caller.kind == "system" else None
         agent_id = caller_agent
-        if actor_id is not None and same_tenant and status != 403 and subject_agent is not None:
+        if agent_id is None and same_tenant and status != 403 and subject_agent is not None:
             agent_id = subject_agent()
         event_id = uuid4()
         serialized = result.model_dump(mode="json")
@@ -137,7 +141,7 @@ class Gateway:
         if audit_note is not None and result.executed:
             details["actor_reason"] = audit_note
         event = AuditEvent(
-            id=event_id, tenant_id=caller.tenant_id, actor_id=actor_id, agent_id=agent_id,
+            id=event_id, tenant_id=caller.tenant_id, actor_id=actor_id, agent_id=agent_id, system_actor=system_actor,
             action=operation.action, occurred_at=now, policy_version_id=result.policy_version_id,
             trace_id=self.trace_id, outcome=result.decision,
             details=details, idempotency_key=saved_key,
@@ -150,6 +154,7 @@ class Gateway:
             payload=serialized | {
                 "event_id": str(event_id), "tenant_id": caller.tenant_id, "actor_id": actor_id,
                 "agent_id": agent_id, "action": operation.action, "occurred_at": now.isoformat(),
+                **({"system_actor": system_actor} if system_actor else {}),
             },
         ))
         db.commit()

@@ -49,6 +49,8 @@ def test_incident_lifecycle_audit_and_export(api):
     assert response.status_code == 200, response.text
     assert response.json()["assigned_reviewer_id"] == "auditor"
     assert client.patch(url, headers=admin, json=update | {"status": "INVESTIGATING"}).status_code == 409
+    assert client.patch(url, headers=admin, json=update | {"expected_status": "INVESTIGATING",
+                        "status": "INVESTIGATING", "assigned_reviewer_id": None}).status_code == 409
     assert client.patch(url, headers=admin, json={"expected_status": "INVESTIGATING", "status": "RESOLVED",
                         "reason": "Rollout verified"}).json()["resolution_notes"] == "Rollout verified"
     history = client.get(url + "/timeline", headers=finance).json()
@@ -63,6 +65,23 @@ def test_incident_lifecycle_audit_and_export(api):
     assert csv.status_code == 200 and csv.headers["content-type"].startswith("text/csv")
     assert incident["incident_id"] in csv.text and "Rollout verified" not in csv.text
     assert client.get(f"{ROOT}/reports/incidents", headers=auth(tokens, "department-manager")).status_code == 403
+
+
+def test_incident_creation_rolls_back_without_outbox(api):
+    from sqlalchemy import select, text
+    from backend.app.models import AuditEvent
+    from backend.app.models.incidents import Incident
+
+    client, tokens, sessions = api
+    with sessions.begin() as db:
+        source_id = db.scalar(select(AuditEvent.id).where(AuditEvent.tenant_id == TENANT_ID))
+        db.execute(text("ALTER TABLE outbox_events ADD CONSTRAINT reject_incident CHECK (event_type <> 'INCIDENT_OPEN')"))
+    response = client.post(f"{ROOT}/incidents", headers=auth(tokens, "company-admin"),
+                           json={"source_event_id": str(source_id), "reason": "Inspect atomic audit recording"})
+    assert response.status_code == 503
+    with sessions() as db:
+        assert db.scalar(select(Incident.incident_id)) is None
+        assert db.scalar(select(AuditEvent.id).where(AuditEvent.action == "INCIDENT_OPEN")) is None
 
 
 def test_review_queue_read_does_not_grant_decision_authority(api):
@@ -85,3 +104,12 @@ def test_review_queue_read_does_not_grant_decision_authority(api):
     assert client.get(f"{ROOT}/vendor-review-cases/{case_id}", headers=admin).status_code == 403
     assert client.post(f"{ROOT}/vendor-review-cases/{case_id}/decision", headers=admin,
                        json={"decision": "APPROVE", "reason": "Attempt bypass"}).status_code == 403
+
+    page = client.get(f"{ROOT}/dashboard/vendors?limit=1&status=PENDING_REVIEW", headers=admin).json()
+    assert page["total"] == 1 and page["items"][0]["vendor_id"] == two["vendor_id"]
+    assert page["items"][0]["open_review_case_id"] == case_id
+    assert page["items"][0]["bank_status"] == "MISSING"
+    assert page["items"][0]["duplicate_status"] == "REVIEW_REQUIRED"
+    url = f"{ROOT}/dashboard/vendors/{two['vendor_id']}/screening"
+    assert client.get(url, headers=admin).json()["matches"] is None
+    assert client.get(url, headers=auth(tokens, "department-manager")).json()["matches"][0]["vendor_id"] == one["vendor_id"]

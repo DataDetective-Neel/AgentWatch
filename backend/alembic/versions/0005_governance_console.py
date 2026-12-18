@@ -18,7 +18,7 @@ AUDIT_INDEXES = {
     "ix_audit_tenant_actor_time": ["tenant_id", "actor_id", "occurred_at"],
     "ix_audit_tenant_policy_time": ["tenant_id", "policy_version_id", "occurred_at"],
     **{f"ix_audit_tenant_subject_{name}": ["tenant_id", sa.text(f"(details['result']->>'{name}_id')")]
-       for name in ("vendor", "invoice", "payment", "case", "incident", "entity")},
+       for name in ("vendor", "invoice", "payment", "case", "incident", "entity", "po", "receipt")},
 }
 
 

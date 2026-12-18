@@ -1,4 +1,3 @@
-from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from uuid import uuid4
@@ -8,6 +7,7 @@ from pypdf import PdfWriter
 from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from sqlalchemy import text
 
+from conftest import race
 from test_vendors import activate, propose, vendor_path, verify
 
 
@@ -143,15 +143,14 @@ def test_financial_controls_hold_or_dispute(procurement, scenario, code):
     assert code in result["failure_codes"]
 
 
+@pytest.mark.reliability
 def test_concurrent_exact_duplicates_and_idempotent_replay(procurement):
     api = procurement[0]
     order(procurement, accepted=100)
     first = invoice(procurement, quantity=25, number="INV-0 1")
     second = invoice(procurement, quantity=25, number="inv01")
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        submissions = list(pool.map(lambda body: submit(api, body), (first, second)))
-        results = list(pool.map(lambda row: validate(api, row["invoice_id"], key="validate-" + row["invoice_id"]),
-                                submissions))
+    submissions = race(lambda body: submit(api, body), first, second)
+    results = race(lambda row: validate(api, row["invoice_id"], key="validate-" + row["invoice_id"]), *submissions)
     assert {row["invoice_status"] for row in results} == {"VALIDATED", "REJECTED"}
     blocked = next(row for row in results if row["invoice_status"] == "REJECTED")
     assert blocked["duplicate_classification"] == "CONFIRMED_DUPLICATE"

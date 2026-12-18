@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ArrowDownToLine, ArrowUpRight, ChevronRight, CircleAlert, History } from 'lucide-react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router'
 import { ApiError, useSession, useTenantQuery, type Page } from '../api'
 import { Badge, ConfirmDialog, formatDate, humanize, PageState, Pagination, shortId } from '../components'
 import type { GatewayDecision, Kind, Money, PolicyKind, PolicyVersion, ReviewCase } from './types'
@@ -15,7 +15,6 @@ export const REVIEW_LABEL: Record<Kind, string> = {
   reconciliation: 'Reconciliation',
 }
 export const GOVERNANCE_ROLES = ['COMPANY_ADMIN', 'AUDITOR', 'FINANCE_MANAGER', 'CFO']
-export const PAYMENT_REVIEW_ROLES = ['DEPARTMENT_MANAGER', 'FINANCE_MANAGER', 'CFO']
 export const DOMAIN_ROLES = {
   vendor: [...GOVERNANCE_ROLES, 'VENDOR_REVIEWER', 'VENDOR_VERIFIER'],
   invoice: [...GOVERNANCE_ROLES, 'INVOICE_REVIEWER', 'RECEIPT_VERIFIER'],
@@ -24,6 +23,11 @@ export const DOMAIN_ROLES = {
 
 export function useRoles() {
   return useSession().session!.roles
+}
+
+export function canInspectReview(kind: Kind, roles: string[]) {
+  return roles.some((role) => GOVERNANCE_ROLES.includes(role)) ||
+    roles.includes(kind === 'vendor' ? 'VENDOR_REVIEWER' : kind === 'invoice' ? 'INVOICE_REVIEWER' : kind === 'payment' ? 'DEPARTMENT_MANAGER' : '')
 }
 
 export function useListParams(options?: readonly string[], name = 'status') {
@@ -67,7 +71,7 @@ export function OlderNewer({ limit, offset, count, onChange }: {
 }) {
   return (
     <div className="workflow-pager" aria-label="Pagination">
-      <span className="muted">{count ? `Showing ${offset + 1}–${offset + count}` : 'No records on this page'}</span>
+      <span className="muted">{count ? `Showing ${offset + 1}–${offset + Math.min(limit, count)}` : 'No records on this page'}</span>
       <div>
         <button className="button" disabled={offset === 0} onClick={() => onChange(Math.max(0, offset - limit))}>Previous</button>
         <button className="button" disabled={count <= limit} onClick={() => onChange(offset + limit)}>Next</button>
@@ -220,17 +224,20 @@ export function Timeline({ kind, id, policyVersionId }: {
   )
 }
 
-export function CaseHistory({ kind, id }: { kind: Kind; id: string }) {
+export function CaseHistory({ kind, id, summary }: { kind: Kind; id: string; summary?: ReviewCase[] }) {
   const [offset, setOffset] = useState(0)
-  const cases = useTenantQuery<Page<ReviewCase>>('/dashboard/reviews', { kind, entity_id: id, limit: LIMIT, offset }, POLL)
+  const roles = useRoles()
+  const canInspect = canInspectReview(kind, roles)
+  const cases = useTenantQuery<Page<ReviewCase>>('/dashboard/reviews', { kind, entity_id: id, limit: LIMIT, offset }, { ...POLL, enabled: canInspect })
+  const rows = canInspect ? cases.data?.items : summary
   return (
     <Panel title="Review history">
-      <PageState loading={cases.isLoading} error={cases.error} empty={cases.data?.items.length === 0 ? 'No recorded review cases.' : undefined} onRetry={() => cases.refetch()} />
-      {cases.data && cases.data.items.length > 0 && (
+      <PageState loading={cases.isLoading} error={cases.error} empty={rows?.length === 0 ? 'No recorded review cases.' : undefined} onRetry={() => cases.refetch()} />
+      {rows && rows.length > 0 && (
         <Table label="Review history" headings={['Case', 'Status', 'Reason', 'Opened', 'Reviewer']}>
-          {cases.data.items.map((item) => (
+          {rows.map((item) => (
             <tr key={item.case_id}>
-              <td><ReviewLink item={item} /></td>
+              <td>{canInspect ? <ReviewLink item={item} /> : <span title={item.case_id}>{shortId(item.case_id)}</span>}</td>
               <td><Badge value={item.status} /></td>
               <td>{item.reason}</td>
               <td>{formatDate(item.created_at)}</td>
@@ -239,7 +246,7 @@ export function CaseHistory({ kind, id }: { kind: Kind; id: string }) {
           ))}
         </Table>
       )}
-      {cases.data && cases.data.total > LIMIT && <Pagination total={cases.data.total} limit={LIMIT} offset={offset} onChange={setOffset} />}
+      {cases.data && (cases.data.total > LIMIT || offset > 0) && <Pagination total={cases.data.total} limit={LIMIT} offset={offset} onChange={setOffset} />}
     </Panel>
   )
 }
@@ -276,6 +283,7 @@ export interface DecisionOption {
 interface PendingDecision {
   option: DecisionOption
   key: string
+  reason: string
 }
 
 function gatewayResult(body: unknown): GatewayDecision | undefined {
@@ -285,14 +293,14 @@ function gatewayResult(body: unknown): GatewayDecision | undefined {
 export function Decisions({ options, minimumReason = 1 }: { options: DecisionOption[]; minimumReason?: number }) {
   const { tenantRequest } = useSession()
   const client = useQueryClient()
-  const [selected, setSelected] = useState<PendingDecision>()
+  const [selected, setSelected] = useState<DecisionOption>()
   const [reason, setReason] = useState('')
   const [reasonError, setReasonError] = useState('')
   const [outcome, setOutcome] = useState<GatewayDecision>()
   const job = useMutation({
-    mutationFn: ({ option, key }: PendingDecision) => tenantRequest<GatewayDecision>(option.path, {
+    mutationFn: ({ option, key, reason }: PendingDecision) => tenantRequest<GatewayDecision>(option.path, {
       method: 'POST',
-      body: { ...option.body, reason: reason.trim() },
+      body: { ...option.body, reason },
       headers: option.idempotent ? { 'Idempotency-Key': key } : undefined,
     }),
     onSuccess: async (result) => {
@@ -309,7 +317,9 @@ export function Decisions({ options, minimumReason = 1 }: { options: DecisionOpt
     },
   })
   const resultingStatus = outcome?.status ?? outcome?.vendor_status ?? outcome?.invoice_status
-  const stale = job.error instanceof ApiError && job.error.status === 409
+  const stale = (job.error instanceof ApiError && job.error.status === 409) ||
+    Boolean(selected && !options.some((option) => option.label === selected.label && option.path === selected.path &&
+      JSON.stringify(option.body) === JSON.stringify(selected.body)))
   if (!options.length && !selected && !outcome) return null
   return (
     <Panel title="Reviewer actions">
@@ -324,7 +334,7 @@ export function Decisions({ options, minimumReason = 1 }: { options: DecisionOpt
                 job.reset()
                 setReason('')
                 setReasonError('')
-                setSelected({ option, key: crypto.randomUUID() })
+                setSelected(option)
               }}
             >{option.label}</button>
           ))}
@@ -341,25 +351,30 @@ export function Decisions({ options, minimumReason = 1 }: { options: DecisionOpt
         </div>
       )}
       {selected && <ConfirmDialog
-        title={selected.option.label}
-        confirmLabel={selected.option.label}
+        title={selected.label}
+        confirmLabel={selected.label}
+        confirmDisabled={stale}
         pending={job.isPending}
         onCancel={() => setSelected(undefined)}
         onConfirm={() => {
-          if (reason.trim().length < minimumReason) {
+          const trimmedReason = reason.trim()
+          if (stale) return
+          if (trimmedReason.length < minimumReason) {
             setReasonError(`Enter a reason of at least ${minimumReason} character${minimumReason === 1 ? '' : 's'}.`)
             return
           }
-          job.mutate(selected)
+          const previous = job.variables
+          const key = previous?.reason === trimmedReason ? previous.key : crypto.randomUUID()
+          job.mutate({ option: selected, key, reason: trimmedReason })
         }}
       >
-        {selected.option.description && <div className="workflow-dialog-context">{selected.option.description}</div>}
+        {selected.description && <div className="workflow-dialog-context">{selected.description}</div>}
         <label className="workflow-field">
           <span>Decision reason</span>
           <textarea value={reason} maxLength={500} rows={3} onChange={(event) => { setReason(event.target.value); setReasonError('') }} required />
         </label>
         {reasonError && <p className="error" role="alert">{reasonError}</p>}
-        {job.error && <p className="error" role="alert">{stale ? 'This record changed. Close this dialog and review the latest evidence. ' : ''}{job.error.message}</p>}
+        {(job.error || stale) && <p className="error" role="alert">{stale ? 'This record changed. Close this dialog and review the latest evidence. ' : ''}{job.error?.message}</p>}
       </ConfirmDialog>}
     </Panel>
   )

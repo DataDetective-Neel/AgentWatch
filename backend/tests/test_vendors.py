@@ -1,10 +1,9 @@
-from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
 
 import pytest
 from sqlalchemy import text
 
-from conftest import auth
+from conftest import auth, race
 
 
 TENANT = "/api/v1/tenants/apex-manufacturing"
@@ -256,11 +255,11 @@ def test_idempotent_creation_and_activation_replay(vendor_api):
         assert session.scalar(text("SELECT count(*) FROM audit_events WHERE action = 'VENDOR_ACTIVATE'")) == 1
 
 
+@pytest.mark.reliability
 def test_concurrent_requests_only_execute_activation_once(vendor_api):
     path = vendor_path(propose(vendor_api))
     verify(vendor_api, path)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: activate(vendor_api, path), range(2)))
+    results = race(lambda _: activate(vendor_api, path), 0, 1)
     assert [result["executed"] for result in results].count(True) == 1
     assert {result["vendor_status"] for result in results} == {"ACTIVE"}
 
