@@ -1,5 +1,7 @@
 # Step 7 security assessment
 
+See the [deployment guide](hosting.md) for cutover and verification. Payments remain simulated.
+
 The assessment covers the local, simulated AgentWatch deployment. Adversarial requests ran against PostgreSQL-backed FastAPI test applications on disposable schemas. The browser run used a loopback API. See the [original baseline](step-7-baseline.md), [STRIDE threat model](step-7-threat-model.md), and [migration and recovery guide](step-7-architecture.md).
 
 ## Confirmed findings
@@ -57,6 +59,6 @@ The full run on 16 November 2026 passed **214 backend tests in 128.60 seconds**,
 | Synthetic performance suite | 2 passed in 24.85 s. [Environment, throughput and latency measurements](step-7-benchmarks.md) |
 | Dependency checks | npm and the installed Python audit reported zero known advisories. All 37 installed Python packages passed `uv pip check`. |
 
-Chromium verified that the fictional ₹8,50,000 payment stayed pending until Finance Manager approval, settled through the simulator, and produced a recorded audit trace. It also opened the linked R1 investigation and its contributing evidence. Step 7 ran in local analytics mode. Live continuous delivery and warehouse reporting remain unverified.
+Chromium verified that the fictional â‚¹8,50,000 payment stayed pending until Finance Manager approval, settled through the simulator, and produced a recorded audit trace. It also opened the linked R1 investigation and its contributing evidence. Step 7 ran in local analytics mode. Live continuous delivery and warehouse reporting remain unverified.
 
 The first follow-up run encountered an offline Docker engine. After restart, overlapping PostgreSQL test processes contended for the database-wide Snowflake writer lock. The final regression and reliability runs were executed serially against the healthy database.

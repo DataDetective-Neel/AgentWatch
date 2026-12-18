@@ -1,5 +1,7 @@
 # Step 7 architecture and recovery
 
+See the [deployment guide](hosting.md) for cutover and verification. Payments remain simulated.
+
 ```mermaid
 flowchart LR
     Agents["Vendor, Invoice and Payment Agents"] -->|Bearer over HTTP| API["FastAPI and gateway"]

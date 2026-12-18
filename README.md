@@ -1,6 +1,44 @@
 # AgentWatch
 
-AgentWatch is a FastAPI governance service for Apex Manufacturing Pvt. Ltd. Its authenticated gateway governs vendor onboarding, invoice validation, and simulated payments backed by PostgreSQL.
+**Who verified the new bank account before the payment went out?**
+
+An invoice can match a purchase order while the money is headed to the wrong account. AgentWatch checks the supplier, receipt, beneficiary and approval history before a simulated payment can proceed.
+
+[Watch the 2 min 26 sec demo](docs/AgentWatch.mp4) · [Explore the console](docs/governance-console.md) · [Inspect risk rules](docs/risk-intelligence.md) · [Host on Lightsail](docs/hosting.md)
+
+![AgentWatch governance dashboard showing activity and decisions](docs/screenshots/overview.png)
+
+## Follow a payment
+
+| Decision | Evidence |
+| --- | --- |
+| Is this the right supplier? | [Review duplicate candidates and bank changes](docs/screenshots/vendor-review.png) |
+| Did the goods arrive? | [Compare the invoice, purchase order and receipt](docs/invoice-governance.md) |
+| Who can approve payment? | [Check approval thresholds and payment holds](docs/payment-governance.md) |
+| What happened afterwards? | [Follow the transaction trace](docs/screenshots/recorded-trace.png) |
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[AI agents] --> G[FastAPI policy gateway]
+    C[React review console] --> G
+    G --> P[(PostgreSQL)]
+    P --> W[Analytics worker]
+    W --> S[(Snowflake)]
+    P --> E[Payment simulator]
+```
+
+PostgreSQL commits the decision, audit event and outbox record together. The worker retries warehouse delivery independently. Snowflake stores historical events for analysis. Payment authorization stays in the gateway.
+
+## Windows quick start
+
+Install Docker Desktop and Node.js 22.12 or newer. Run **setup.bat** once, then **launch.bat** on subsequent starts. Open [the console](http://127.0.0.1:8000/) and use a human token from `private/tokens.json` on a fresh install. Existing credentials are preserved.
+
+New installs use local analytics. [Configure Snowflake](docs/risk-intelligence.md) for warehouse delivery. Queries can consume credits. This demo never sends real funds.
+
+<details>
+<summary><strong>Developer guide · API examples, tests and operations</strong></summary>
 
 ## Run locally
 
@@ -15,7 +53,7 @@ Create `.env` once. Set a local password in it and update `DATABASE_URL` to matc
 ```bat
 py -3 --version
 py -3 -m venv .venv
-.venv\Scripts\python.exe -m pip install -r backend/requirements.txt
+.venv\Scripts\python.exe -m pip install -r backend/requirements.lock
 docker compose up -d --wait
 .venv\Scripts\python.exe -m alembic -c backend/alembic.ini upgrade head
 .venv\Scripts\python.exe -m scripts.seed
@@ -26,7 +64,7 @@ If `py -3 --version` shows Python 3.10 or older, select a newer installed versio
 
 If Alembic or the seed reports `database_url: Field required`, check that the repository root contains a file named `.env` with a `DATABASE_URL` entry. Both commands read the file from their working directory.
 
-The seed creates the company, its human and agent identities, and active payment, vendor, and invoice policies. Save the generated development tokens privately when the script prints them. The database stores token hashes, and rerunning the seed preserves existing credentials and policy versions.
+The seed creates the company, its human and agent identities, and active payment, vendor, and invoice policies. New development tokens are saved to `.env.tokens.json` without printing credentials. Keep that ignored JSON file private; on Windows restrict its inherited file permissions to your account. Use `--token-file PATH` to choose a different private file outside source control. An existing file is never overwritten; failed file creation rolls back provisioning. The database stores token hashes, and rerunning the seed preserves existing credentials and policy versions.
 
 On an existing Step 1 installation, upgrade to Alembic head before rerunning the seed with your existing tokens. Revision `0002` preserves the Step 1 policy history, audit events, and outbox events. Downgrade to `0001` is guarded once vendor governance data exists.
 
@@ -40,12 +78,28 @@ Open [Swagger UI](http://127.0.0.1:8000/docs) and use **Authorize** with a token
 
 ```bat
 .venv\Scripts\python.exe -m alembic -c backend/alembic.ini check
-.venv\Scripts\python.exe -m pytest -q
+.venv\Scripts\python.exe -m pytest -q --tb=no
 ```
 
 Integration tests apply Alembic migrations to randomly named schemas in PostgreSQL and remove those schemas after each test. They use `DATABASE_URL` by default. Set `TEST_DATABASE_URL` to use a separate PostgreSQL database. The test account needs permission to create schemas there.
 
 The suite covers vendor onboarding, invoice verification, and payment approval, due dates, concurrent claims, interrupted workers, and reconciliation. Transaction tests make PostgreSQL reject outbox inserts and verify that protected state, audit rows and simulated outcomes roll back together.
+
+For a disposable full vendor-to-payment demonstration with no manual token setup, install the frontend and Chromium as described below, then run `python -m scripts.test_console`. Follow the [verification commands](docs/step-7-architecture.md) for the opt-in backup/restore drill.
+
+## Run the backend and workers in Docker
+
+In your private `.env`, set `CONTAINER_DATABASE_URL` to the same credentials and database as `DATABASE_URL`, with host `postgres` and port `5432`. URL-encode the password. Set `APP_ENV=development` for the simulator and keep `ANALYTICS_MODE=local` until Snowflake verification passes. Then run:
+
+```powershell
+docker compose --profile app up -d --build --wait
+```
+
+This starts PostgreSQL, runs Alembic to head, then starts the API and both workers. The API binds to loopback port 8000 (`API_PORT` overrides it); the frontend uses the documented host Vite process. Without `--profile app`, Compose still starts PostgreSQL only. The application image runs as a non-root user and excludes local environment/token files. Only the analytics worker receives Snowflake credentials. API readiness checks database connectivity; worker progress uses schedules, logs and pipeline metrics, not worker health probes.
+
+Seed from the host using `python -m scripts.seed`, or run `docker compose exec api python -m scripts.seed --token-file /tmp/agentwatch-tokens.json` on a fresh database and privately copy that new file out with `docker compose cp api:/tmp/agentwatch-tokens.json .env.tokens.json` before removing the container. Do not overwrite an existing token file. Existing credentials are preserved on seed replay. `docker compose --profile app stop` stops the stack without removing its database volume.
+
+`backend/requirements.lock` and the frontend lockfile fix package versions. Base image tags and package-index availability remain deployment inputs; this is not a fully hermetic build. The GitHub workflow runs backend, frontend, browser and disposable restore checks against a throwaway PostgreSQL service.
 
 ## Initial payment policy
 
@@ -53,10 +107,10 @@ Amounts are denominated in INR. The cutoffs are inclusive and all values are eva
 
 | Amount | Required approval roles |
 | --- | --- |
-| Up to ₹50,000.00 | None by amount. All mandatory controls still apply. |
-| Above ₹50,000.00 through ₹5,00,000.00 | Department Manager |
-| Above ₹5,00,000.00 through ₹20,00,000.00 | Finance Manager |
-| Above ₹20,00,000.00 | Finance Manager and CFO |
+| Up to â‚¹50,000.00 | None by amount. All mandatory controls still apply. |
+| Above â‚¹50,000.00 through â‚¹5,00,000.00 | Department Manager |
+| Above â‚¹5,00,000.00 through â‚¹20,00,000.00 | Finance Manager |
+| Above â‚¹20,00,000.00 | Finance Manager and CFO |
 
 These are fictional company rules. The configuration stores the thresholds as integer paise and lists mandatory controls. The standalone evaluator reports approval requirements. The payment workflow also checks invoice, vendor, beneficiary, and scheduling evidence.
 
@@ -94,7 +148,7 @@ Invoke-RestMethod -Method Post -Uri "$api/payments/evaluate" `
   -Headers $agent -ContentType "application/json" -Body $payment
 ```
 
-Set `AW_PAYMENT_TOKEN` and `AW_ADMIN_TOKEN` in your shell using the seed output before running these examples. A request amount is a positive decimal string with up to two fractional digits. Use decimal notation such as `"850000.00"`.
+Set `AW_PAYMENT_TOKEN` and `AW_ADMIN_TOKEN` in your shell using the private seed token file before running these examples. A request amount is a positive decimal string with up to two fractional digits. Use decimal notation such as `"850000.00"`.
 
 Example response for the seeded policy. The version UUID is generated at seed time.
 
@@ -333,7 +387,7 @@ An invoice draft uses the existing policy APIs with `invoice` as the policy type
 
 ### Run the invoice demo
 
-With the development API running, set `AW_INVOICE_TOKEN`, `AW_VENDOR_TOKEN`, and `AW_ADMIN_TOKEN` from the respective seed identities. Use the Finance Manager token for `AW_VENDOR_VERIFIER_TOKEN` and the Department Manager token for `AW_INVOICE_REVIEWER_TOKEN`.
+With the development API running, set `AW_INVOICE_TOKEN`, `AW_VENDOR_TOKEN`, and `AW_ADMIN_TOKEN` from the respective seeded identities. Use the Finance Manager token for `AW_VENDOR_VERIFIER_TOKEN` and the Department Manager token for `AW_INVOICE_REVIEWER_TOKEN`.
 
 ```bat
 .venv\Scripts\python.exe -m scripts.demo_invoices
@@ -408,7 +462,7 @@ See the [payment architecture, limitations, and Step 5 handoff](docs/payment-gov
 
 The Step 5 console uses the existing FastAPI and PostgreSQL service. It provides company analytics, agent activity, entity registers, a human review queue, incident investigations, audit search and transaction timelines, policy versions, and CSV reports. Revision `0005` adds investigation records and audit search indexes.
 
-Start and seed the development API using the setup above, then install the frontend with Node.js 20.19+ or 22.12+ and npm. Open the Vite URL and enter a human development bearer token from the seed output.
+Start and seed the development API using the setup above, then install the frontend with Node.js 20.19+ or 22.12+ and npm. Open the Vite URL and enter a human development bearer token from the private seed token file.
 
 ```powershell
 cd frontend
@@ -420,21 +474,21 @@ Open [AgentWatch Console](http://127.0.0.1:5173). The Vite proxy sends `/api` re
 
 ### Run the dashboard demonstration
 
-Start the local API against a freshly seeded, isolated development database. Set the payment demo credentials listed above, then run the command below. The console scenario uses the admin, vendor, invoice, payment, finance and bank verifier credentials. It confirms the ₹8,50,000 payment stays pending until Finance Manager approval, then schedules it, runs the trusted simulator, and verifies the stored settlement. It processes analytics locally or through Snowflake when `ANALYTICS_MODE=snowflake` and the writer is configured. It prints the trace, finding and entity IDs for the console.
+Start the local API against a freshly seeded, isolated development database. Set the payment demo credentials listed above, then run the command below. The console scenario uses the admin, vendor, invoice, payment, finance and bank verifier credentials. It confirms the â‚¹8,50,000 payment stays pending until Finance Manager approval, then schedules it, runs the trusted simulator, and verifies the stored settlement. It processes analytics locally or through Snowflake when `ANALYTICS_MODE=snowflake` and the writer is configured. It prints the trace, finding and entity IDs for the console.
 
 ```powershell
 .venv\Scripts\python.exe -m scripts.demo_payments --console
 ```
 
 - Sign in as `company-admin` to inspect the overview, the potential duplicate vendor case, and the held invoice awaiting verified receipts. Use `department-manager` to inspect the protected vendor and invoice evidence and make eligible review decisions.
-- Sign in as `finance-manager` and open **Human Approvals** to review and approve the separate pending ₹8,50,000 payment. Inspect its invoice and beneficiary binding before approving.
+- Sign in as `finance-manager` and open **Human Approvals** to review and approve the separate pending â‚¹8,50,000 payment. Inspect its invoice and beneficiary binding before approving.
 - Inspect the separate changed-beneficiary payment in `HOLD`, the unknown execution in `RECONCILIATION_REQUIRED`, and the linked incident. `company-admin` and `auditor` can assign and update incident investigations.
 - Search **Audit Explorer** for the settled execution trace and open **Risk Intelligence** to inspect the reported R1 finding and its contributing events. The transaction timeline links vendor, invoice, human approval, scheduling, and simulated execution. The execution record shows `payment-worker` as the actor and `payment-agent-01` as the proposing agent.
 
 ### Verify Step 5
 
 ```powershell
-.venv\Scripts\python.exe -m pytest -q
+.venv\Scripts\python.exe -m pytest -q --tb=no
 cd frontend
 npm test
 npm run build
@@ -456,13 +510,15 @@ Upgrade PostgreSQL to Alembic head and start the analytics worker in a separate 
 .venv\Scripts\python.exe -m scripts.analytics_worker
 ```
 
-Use `--once` to process a batch on demand. To see a reproducible month of historical rule evidence, seed the separate synthetic tenant and sign in with the token printed when it is first created.
+Use `--once` to process a batch on demand. To see a reproducible month of historical rule evidence, seed the separate synthetic tenant and sign in with the token saved in `.env.analytics-tokens.json` when it is first created. This synthetic seed also accepts `--token-file PATH`.
 
 ```powershell
 .venv\Scripts\python.exe -m scripts.demo_analytics --seed 6 --start-date 2026-10-16
 ```
 
-For Snowflake delivery, apply the first three scripts in the `snowflake` directory in order. Provision the service user’s role-restricted token and network policy in Snowflake. Set the `SNOWFLAKE_*` fields from `.env.example` in your local environment and verify the service with a read-only check.
+For Snowflake delivery, apply the first three scripts in the `snowflake` directory in order. Provision the service userâ€™s role-restricted token and network policy in Snowflake. Set the `SNOWFLAKE_*` fields from `.env.example` in your local environment and verify the service with a read-only check.
+
+A live smoke test matched six distinct outbox events to six warehouse records, with no pending events. Recheck delivery after a network change.
 
 ```powershell
 .venv\Scripts\python.exe -m scripts.analytics_worker --check-snowflake
@@ -480,17 +536,17 @@ Run the backend suite against an authorized local PostgreSQL test database. The 
 
 ```powershell
 # Backend unit and PostgreSQL regression
-.venv\Scripts\python.exe -m pytest -q
+.venv\Scripts\python.exe -m pytest -q --tb=no
 
 # Standalone unit and isolated security and reliability slices
-.venv\Scripts\python.exe -m pytest -q backend/tests/test_policy_engine.py backend/tests/test_risk_rules.py backend/tests/test_analytics_snowflake.py
-.venv\Scripts\python.exe -m pytest -q -m security
-.venv\Scripts\python.exe -m pytest -q -m reliability
-.venv\Scripts\python.exe -m pytest -q -m "not security and not reliability" --ignore=backend/tests/test_policy_engine.py --ignore=backend/tests/test_risk_rules.py --ignore=backend/tests/test_analytics_snowflake.py
+.venv\Scripts\python.exe -m pytest -q --tb=no backend/tests/test_policy_engine.py backend/tests/test_risk_rules.py backend/tests/test_analytics_snowflake.py
+.venv\Scripts\python.exe -m pytest -q --tb=no -m security
+.venv\Scripts\python.exe -m pytest -q --tb=no -m reliability
+.venv\Scripts\python.exe -m pytest -q --tb=no -m "not security and not reliability" --ignore=backend/tests/test_policy_engine.py --ignore=backend/tests/test_risk_rules.py --ignore=backend/tests/test_analytics_snowflake.py
 
 # Chromium end to end and the optional synthetic benchmark
 .venv\Scripts\python.exe -m scripts.test_console
-.venv\Scripts\python.exe -m pytest -q -s backend/tests/benchmark_step7.py
+.venv\Scripts\python.exe -m pytest -q --tb=no -s backend/tests/benchmark_step7.py
 ```
 
 Run `npm test`, `npm run build`, and `npm audit` from `frontend` to check the frontend. The browser run provisions a disposable schema, launches the local API, and shows the same settlement and risk workflow as the dashboard demonstration.
@@ -502,3 +558,5 @@ Run backend suites that exercise the Snowflake writer serially when they share a
 - [Architecture, migration and recovery guide](docs/step-7-architecture.md)
 - [Security assessment, readiness matrix and regression evidence](docs/step-7-security.md)
 - [Measured local performance](docs/step-7-benchmarks.md)
+
+</details>
