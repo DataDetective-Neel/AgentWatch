@@ -1,5 +1,7 @@
 .env
 .env.tokens
+.env.tokens.json
+.env.analytics-tokens.json
 .venv/
 __pycache__/
 .pytest_cache/

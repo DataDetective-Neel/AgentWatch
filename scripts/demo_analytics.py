@@ -131,22 +131,34 @@ def seed_demo(db: Session, seed: int = 6, start: date = DEFAULT_START) -> tuple[
 
 
 def main() -> None:
+    from pathlib import Path
+    from scripts.private_tokens import write_new_tokens
+
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--seed", type=int, default=6)
     parser.add_argument("--start-date", type=date.fromisoformat, default=DEFAULT_START)
+    parser.add_argument("--token-file", type=Path, default=Path(".env.analytics-tokens.json"))
     args = parser.parse_args()
     settings = Settings()
     if settings.app_env != "development":
         parser.error("The synthetic analytics tenant requires APP_ENV=development.")
     engine = make_engine(settings.database_url)
+    written = False
     try:
         with sessionmaker(engine).begin() as db:
             token, count = seed_demo(db, args.seed, args.start_date)
+            if token:
+                write_new_tokens(args.token_file, {ADMIN: token})
+                written = True
+    except BaseException:
+        if written:
+            args.token_file.unlink(missing_ok=True)
+        raise
     finally:
         engine.dispose()
     print(f"Queued {count} synthetic events in {DEMO_TENANT}.")
     if token:
-        print(f"Save this development login privately. {ADMIN} {token}")
+        print("Development login saved to the requested private token file.")
 
 
 if __name__ == "__main__":

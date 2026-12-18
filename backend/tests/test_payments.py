@@ -193,7 +193,7 @@ def test_concurrent_jobs_have_one_durable_operation(payments):
     api = payments[0]
     payment = propose_payment(api, prepare(payments))
     schedule(api, payment)
-    assert all(race(lambda _: poll(api), 0, 1))
+    assert all(race(lambda _: poll(api), *range(20)))
     poll(api)
     assert payment_status(api, payment) == "PAID"
     attempts = call(api, "GET", f"{PAYMENTS}/{payment['payment_id']}/attempts", actor=AGENT)

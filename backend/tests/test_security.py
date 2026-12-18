@@ -56,6 +56,18 @@ def test_sql_cannot_rewrite_audit_history_through_ordinary_dml(api, statement):
         assert db.scalar(text("SELECT count(*) FROM outbox_events")) == 2
 
 
+@pytest.mark.parametrize("method", ["PUT", "PATCH", "DELETE"])
+def test_audit_api_has_no_rewrite_operation_even_for_admin(api, method):
+    client, tokens, sessions = api
+    with sessions() as db:
+        event_id = db.scalar(text("SELECT id FROM audit_events LIMIT 1"))
+    for path in (f"{TENANT}/audit/events/{event_id}", f"{TENANT}/audit/events"):
+        result = client.request(method, path, headers=auth(tokens, "company-admin"))
+        assert result.status_code in (404, 405)
+    with sessions() as db:
+        assert db.scalar(text("SELECT count(*) FROM audit_events")) == 2
+
+
 def test_vendor_agent_cannot_activate_or_attest_its_own_evidence(vendor_api):
     client, tokens, sessions = vendor_api
     headers = auth(tokens, "vendor-agent-01") | {"Idempotency-Key": uuid4().hex}
