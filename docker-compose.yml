@@ -1,3 +1,12 @@
+x-app: &app
+  build: .
+  image: agentwatch:local
+  environment: &app-environment
+    DATABASE_URL: ${CONTAINER_DATABASE_URL:-postgresql+psycopg://agentwatch:configure-url@postgres:5432/agentwatch}
+    APP_ENV: ${APP_ENV:-production}
+    ANALYTICS_MODE: ${ANALYTICS_MODE:-local}
+  init: true
+
 services:
   postgres:
     image: postgres:17
@@ -14,6 +23,57 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  migrate:
+    <<: *app
+    profiles: [app]
+    command: ["python", "-m", "alembic", "-c", "backend/alembic.ini", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    profiles: [app]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  payment-worker:
+    <<: *app
+    profiles: [app]
+    restart: unless-stopped
+    command: ["python", "-m", "scripts.payment_worker"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  analytics-worker:
+    <<: *app
+    profiles: [app]
+    restart: unless-stopped
+    command: ["python", "-m", "scripts.analytics_worker"]
+    environment:
+      <<: *app-environment
+      SNOWFLAKE_ACCOUNT: ${SNOWFLAKE_ACCOUNT:-}
+      SNOWFLAKE_USER: ${SNOWFLAKE_USER:-}
+      SNOWFLAKE_AUTH_METHOD: ${SNOWFLAKE_AUTH_METHOD:-pat}
+      SNOWFLAKE_WAREHOUSE: ${SNOWFLAKE_WAREHOUSE:-}
+      SNOWFLAKE_DATABASE: ${SNOWFLAKE_DATABASE:-}
+      SNOWFLAKE_SCHEMA: ${SNOWFLAKE_SCHEMA:-}
+      SNOWFLAKE_ROLE: ${SNOWFLAKE_ROLE:-}
+      SNOWFLAKE_TOKEN: ${SNOWFLAKE_TOKEN:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
 volumes:
   postgres-data:

@@ -1,0 +1,6 @@
+services:
+  api:
+    environment:
+      AGENTWATCH_CONSOLE_DIR: /console
+    volumes:
+      - ./frontend/dist:/console:ro
